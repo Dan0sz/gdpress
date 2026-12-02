@@ -4,6 +4,10 @@ on:
   release:
     types: [ prereleased ]
 
+permissions:
+  # Needed to upload the zip to the release.
+  contents: write
+
 jobs:
   build:
     name: Build plugin asset
@@ -38,11 +42,7 @@ jobs:
           zip -r "${GITHUB_WORKSPACE}/gdpr-press.zip" gdpr-press
 
       - name: Attach asset to release
-        uses: actions/upload-release-asset@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          upload_url: ${{ github.event.release.upload_url }}
-          asset_path: ${{github.workspace}}/gdpr-press.zip
-          asset_name: gdpr-press.zip
-          asset_content_type: application/zip
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" "$GITHUB_WORKSPACE/gdpr-press.zip" --repo "$GITHUB_REPOSITORY"
