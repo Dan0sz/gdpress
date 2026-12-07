@@ -54,7 +54,8 @@ class Notice {
      * @param string $id
      */
     public static function set_notice( $message, $type = 'success', $screen_id = 'all', $id = '' ) {
-        self::$notices                               = get_transient( self::GDPRESS_ADMIN_NOTICE_TRANSIENT );
+        // get_transient() returns false when no notices are queued; writing to false is deprecated since PHP 8.1.
+        self::$notices                               = get_transient( self::GDPRESS_ADMIN_NOTICE_TRANSIENT ) ?: [];
         self::$notices[ $screen_id ][ $type ][ $id ] = $message;
 
         set_transient( self::GDPRESS_ADMIN_NOTICE_TRANSIENT, self::$notices, self::GDPRESS_ADMIN_NOTICE_EXPIRATION );
