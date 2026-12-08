@@ -3,7 +3,7 @@ Contributors: DaanvandenBergh
 Tags: gdpr, dsgvo, avg, external, 3rd party, requests, minimize
 Requires at least: 5.9
 Tested up to: 7.2
-Stable tag: 1.3.2
+Stable tag: 1.3.3
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -63,6 +63,15 @@ No, because much more is needed than *just* downloading analytics.js/gtag.js to 
 5. When the selected files are downloaded, the URLs of the local copies are listed.
 
 == Changelog ==
+
+= 1.3.3 =
+* Improved: Bunny Fonts are now automatically excluded, with a suggestion to use OMGF instead. If OMGF is active, they're ignored, like Google Fonts.
+* Improved: Excluded hosts are now matched regardless of letter case.
+* Improved: GDPRess now requires PHP 7.4.
+* Improved: The `bin` directory, which is only used for testing, is no longer part of the release.
+* Fixed: OMGF wasn't detected anymore, so Google Fonts stylesheets weren't ignored while OMGF was active.
+* Fixed: A PHP 8.1+ deprecation notice was logged after every scan or cache flush.
+* Improved: Tested up to WordPress 7.2.
 
 = 1.3.2 =
 * Added: hCaptcha and the Apple Pay SDK are now automatically excluded, because they're known to break when locally hosted.
