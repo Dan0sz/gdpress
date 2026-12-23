@@ -135,7 +135,8 @@ class Migrate {
 	}
 	
 	/**
-	 * Retry a cleanup that couldn't finish.
+	 * Retry a cleanup that couldn't finish. Copies are moved first, because a directory that couldn't be read during
+	 * the update was skipped by move_local_copies() too, and the cleanup would otherwise remove them instead.
 	 *
 	 * @since v1.3.4
 	 *
@@ -144,7 +145,7 @@ class Migrate {
 	 * @return void
 	 */
 	public function retry_clean_up() {
-		if ( $this->clean_up_cache_dir() ) {
+		if ( $this->move_local_copies() + $this->clean_up_cache_dir() ) {
 			CachingPlugins::flush();
 		}
 	}

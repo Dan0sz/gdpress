@@ -45,16 +45,16 @@ class SecurityTest extends TestCase {
 	public function test_local_copy_extension_is_forced_by_type() {
 		// {h} stands for the hash of the original name, which keeps different files apart.
 		$cases = [
-			[ 'https://cdn.example.net/a/evil.php', 'js', '/js/cdn.example.net/a/evil-php-{h}.js' ],
-			[ 'https://cdn.example.net/a/evil.PHP', 'js', '/js/cdn.example.net/a/evil-PHP-{h}.js' ],
-			[ 'https://cdn.example.net/a/evil.php.png', 'js', '/js/cdn.example.net/a/evil-php.png-{h}.js' ],
-			[ 'https://cdn.example.net/a/evil.php.js', 'js', '/js/cdn.example.net/a/evil-php-{h}.js' ],
-			[ 'https://cdn.example.net/a/evil.phtml.x.css', 'css', '/css/cdn.example.net/a/evil-phtml.x-{h}.css' ],
-			[ 'https://cdn.example.net/sdk/js', 'js', '/js/cdn.example.net/sdk/js-{h}.js' ],
-			[ 'https://cdn.example.net/a/.js', 'js', '/js/cdn.example.net/a/unnamed-{h}.js' ],
-			[ 'https://cdn.example.net/a/app.mjs', 'js', '/js/cdn.example.net/a/app.mjs-{h}.js' ],
-			[ 'https://cdn.example.net/a/app.min', 'js', '/js/cdn.example.net/a/app.min-{h}.js' ],
-			[ 'https://cdn.example.net/a/theme.php', 'css', '/css/cdn.example.net/a/theme-php-{h}.css' ],
+			[ 'https://cdn.example.net/a/evil.php', 'js', '/js/cdn.example.net/a/evil-php~{h}.js' ],
+			[ 'https://cdn.example.net/a/evil.PHP', 'js', '/js/cdn.example.net/a/evil-PHP~{h}.js' ],
+			[ 'https://cdn.example.net/a/evil.php.png', 'js', '/js/cdn.example.net/a/evil-php.png~{h}.js' ],
+			[ 'https://cdn.example.net/a/evil.php.js', 'js', '/js/cdn.example.net/a/evil-php~{h}.js' ],
+			[ 'https://cdn.example.net/a/evil.phtml.x.css', 'css', '/css/cdn.example.net/a/evil-phtml.x~{h}.css' ],
+			[ 'https://cdn.example.net/sdk/js', 'js', '/js/cdn.example.net/sdk/js~{h}.js' ],
+			[ 'https://cdn.example.net/a/.js', 'js', '/js/cdn.example.net/a/unnamed~{h}.js' ],
+			[ 'https://cdn.example.net/a/app.mjs', 'js', '/js/cdn.example.net/a/app.mjs~{h}.js' ],
+			[ 'https://cdn.example.net/a/app.min', 'js', '/js/cdn.example.net/a/app.min~{h}.js' ],
+			[ 'https://cdn.example.net/a/theme.php', 'css', '/css/cdn.example.net/a/theme-php~{h}.css' ],
 			// A name that already ends in the right extension keeps the path it always had.
 			[ 'https://cdn.example.net/a/app.JS', 'js', '/js/cdn.example.net/a/app.JS' ],
 			[ 'https://cdn.example.net/a/jquery.min.js', 'js', '/js/cdn.example.net/a/jquery.min.js' ],
@@ -71,11 +71,62 @@ class SecurityTest extends TestCase {
 		}
 		
 		// Different files keep different copies.
-		$pairs = [ [ 'app', 'app.js' ], [ 'app.min', 'app.min.js' ], [ 'app.mjs', 'app.js' ], [ 'evil.php', 'evil-php.js' ] ];
+		$hash  = substr( md5( 'app' ), 0, 8 );
+		$pairs = [ [ 'app', 'app.js' ], [ 'app.min', 'app.min.js' ], [ 'app.mjs', 'app.js' ], [ 'app.mjs', 'app.mjs.js' ], [ 'evil.php', 'evil-php.js' ], [ 'app', "app-$hash.js" ], [ 'app', "app~$hash.js" ] ];
 		
 		foreach ( $pairs as [ $one, $other ] ) {
 			$this->assertNotSame( Helper::get_local_path( "https://cdn.example.net/a/$one", 'js' ), Helper::get_local_path( "https://cdn.example.net/a/$other", 'js' ), "$one vs. $other" );
 		}
+	}
+	
+	/**
+	 * Files with related names are downloaded to different copies, each with its own contents.
+	 *
+	 * @covers \GDPRess\Download::download_file
+	 * @covers \GDPRess\Helper::get_local_path
+	 */
+	public function test_related_names_keep_their_own_contents() {
+		$hash  = substr( md5( 'app' ), 0, 8 );
+		$names = [ 'app', 'app.js', 'app.mjs', 'app.mjs.js', 'app.min', 'app.min.js', "app-$hash.js" ];
+		$fake  = function ( $pre, $args, $url ) {
+			file_put_contents( $args['filename'], 'contents of ' . basename( wp_parse_url( $url, PHP_URL_PATH ) ) );
+			
+			return [ 'headers' => [], 'body' => '', 'response' => [ 'code' => 200, 'message' => 'OK' ], 'cookies' => [], 'filename' => $args['filename'] ];
+		};
+		
+		add_filter( 'pre_http_request', $fake, 10, 3 );
+		
+		foreach ( $names as $name ) {
+			( new \GDPRess\Download() )->download_file( $name, 'js', "https://cdn.example.net/a/$name" );
+		}
+		
+		remove_filter( 'pre_http_request', $fake );
+		
+		foreach ( $names as $name ) {
+			$this->assertSame( "contents of $name", file_get_contents( Helper::get_local_path( "https://cdn.example.net/a/$name", 'js' ) ), $name );
+		}
+	}
+	
+	/**
+	 * The update moves an old copy to its new path, also when another file has a name that looks like that path.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::move_local_copies
+	 */
+	public function test_moved_copy_doesnt_collide_with_another_file() {
+		$hash  = substr( md5( 'app' ), 0, 8 );
+		$app   = 'https://cdn.example.net/a/app';
+		$other = "https://cdn.example.net/a/app-$hash.js";
+		
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/a' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/a/app', 'app' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . "/js/cdn.example.net/a/app-$hash.js", 'other' );
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => $app, 'name' => 'app' ], [ 'href' => $other, 'name' => "app-$hash.js" ] ] ] );
+		update_option( Settings::GDPRESS_OPTION_DB_VERSION, '1.3.3' );
+		
+		( new Migrate() )->maybe_migrate();
+		
+		$this->assertSame( 'app', file_get_contents( Helper::get_local_path( $app, 'js' ) ) );
+		$this->assertSame( 'other', file_get_contents( Helper::get_local_path( $other, 'js' ) ) );
 	}
 	
 	/**
@@ -194,6 +245,42 @@ class SecurityTest extends TestCase {
 		$this->assertSame( "# Site owner's rules\n", file_get_contents( GDPRESS_CACHE_ABSPATH . '/.htaccess' ) );
 		$this->assertFileExists( GDPRESS_CACHE_ABSPATH . '/index.php' );
 		$this->assertFalse( wp_next_scheduled( Migrate::CLEANUP_HOOK ) );
+	}
+	
+	/**
+	 * A copy in a directory that couldn't be read during the update is moved by the retry, not removed.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::retry_clean_up
+	 */
+	public function test_retry_moves_copies_it_couldnt_reach_before() {
+		$sdk    = 'https://cdn.example.net/sdk/js';
+		$locked = GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/sdk';
+		
+		wp_mkdir_p( $locked );
+		file_put_contents( "$locked/js", 'sdk' );
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => $sdk, 'name' => 'js' ] ] ] );
+		update_option( Settings::GDPRESS_OPTION_DB_VERSION, '1.3.3' );
+		chmod( $locked, 0 );
+		
+		try {
+			if ( is_readable( $locked ) ) {
+				$this->markTestSkipped( 'Running as a user that can read any directory.' );
+			}
+			
+			$migrate = new Migrate();
+			$migrate->maybe_migrate();
+			
+			$this->assertNotFalse( wp_next_scheduled( Migrate::CLEANUP_HOOK ) );
+		} finally {
+			chmod( $locked, 0755 );
+		}
+		
+		$flushed = did_action( 'gdpress_flush_page_caches' );
+		$migrate->retry_clean_up();
+		
+		$this->assertSame( 'sdk', file_get_contents( Helper::get_local_path( $sdk, 'js' ) ) );
+		$this->assertFileDoesNotExist( "$locked/js" );
+		$this->assertSame( 1, did_action( 'gdpress_flush_page_caches' ) - $flushed );
 	}
 	
 	/**

@@ -137,7 +137,10 @@ class Helper {
 	 * A name that already ends in the right extension, without an executable extension in it, is left as is, so the
 	 * copies of most files keep the path they always had. Any other name gets its executable extensions neutralized
 	 * (some servers map handlers by any extension in a filename), a short hash of the original name, and the right
-	 * extension: script.php becomes script-php-<hash>.js. The hash keeps different files apart, e.g. app and app.js.
+	 * extension: script.php becomes script-php~<hash>.js. The hash keeps different files apart, e.g. app and app.js.
+	 *
+	 * The ~ before the hash can't occur in a name that's left as is, because sanitize_relative_path() replaces it,
+	 * so a hashed name never equals the name of another file (e.g. app~<hash>.js vs. a file called app-<hash>.js).
 	 *
 	 * Callers that resolve a directory (the @font-face sources of a stylesheet) pass $force = false to
 	 * get_local_path() and get_local_url() instead, because the last segment is a directory there.
@@ -173,7 +176,7 @@ class Helper {
 
 		$stem = preg_replace( $executable, '-', $stem );
 
-		return $dir . ( $stem === '' ? 'unnamed' : $stem ) . '-' . substr( md5( $segment ), 0, 8 ) . '.' . $type;
+		return $dir . ( $stem === '' ? 'unnamed' : $stem ) . '~' . substr( md5( $segment ), 0, 8 ) . '.' . $type;
 	}
 
 	/**
