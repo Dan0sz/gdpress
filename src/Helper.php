@@ -131,14 +131,16 @@ class Helper {
 	}
 
 	/**
-	 * Force the extension of a local copy to match its type, so the saved file is always a
-	 * stylesheet or script and never, e.g., a .php file derived from an external URL. The extension
-	 * is added, not swapped, so different files keep different copies (app.mjs becomes app.mjs.js,
-	 * next to app.js). Executable extensions in the name are neutralized (file.php becomes
-	 * file-php.js), because some servers map handlers by any extension in a filename.
+	 * Force the extension of a local copy to match its type, so the saved file is always a stylesheet or script, and
+	 * never e.g. a .php file derived from an external URL.
 	 *
-	 * Callers that resolve a directory (the @font-face sources of a stylesheet) pass $force = false
-	 * to get_local_path() and get_local_url() instead, because the last segment is a directory there.
+	 * A name that already ends in the right extension, without an executable extension in it, is left as is, so the
+	 * copies of most files keep the path they always had. Any other name gets its executable extensions neutralized
+	 * (some servers map handlers by any extension in a filename), a short hash of the original name, and the right
+	 * extension: script.php becomes script-php-<hash>.js. The hash keeps different files apart, e.g. app and app.js.
+	 *
+	 * Callers that resolve a directory (the @font-face sources of a stylesheet) pass $force = false to
+	 * get_local_path() and get_local_url() instead, because the last segment is a directory there.
 	 *
 	 * @param string $rel_path Path relative to the cache directory, starting with a slash.
 	 * @param string $type     'css' or 'js'.
@@ -158,13 +160,20 @@ class Helper {
 			return $rel_path;
 		}
 
-		if ( strtolower( pathinfo( $segment, PATHINFO_EXTENSION ) ) === $type ) {
-			$segment = substr( $segment, 0, - strlen( $type ) - 1 );
+		$executable = '/\.(?=(?:' . self::EXECUTABLE_EXTENSIONS . ')(?:\.|$))/i';
+		$stem       = $segment;
+
+		if ( str_ends_with( strtolower( $segment ), ".$type" ) ) {
+			$stem = substr( $segment, 0, - strlen( $type ) - 1 );
+
+			if ( $stem !== '' && ! preg_match( $executable, $stem ) ) {
+				return $rel_path;
+			}
 		}
 
-		$segment = preg_replace( '/\.(?=(?:' . self::EXECUTABLE_EXTENSIONS . ')(?:\.|$))/i', '-', $segment );
+		$stem = preg_replace( $executable, '-', $stem );
 
-		return $dir . ( $segment === '' ? 'unnamed' : $segment ) . '.' . $type;
+		return $dir . ( $stem === '' ? 'unnamed' : $stem ) . '-' . substr( md5( $segment ), 0, 8 ) . '.' . $type;
 	}
 
 	/**

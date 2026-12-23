@@ -43,34 +43,41 @@ class SecurityTest extends TestCase {
 	 * @covers \GDPRess\Helper::get_local_url
 	 */
 	public function test_local_copy_extension_is_forced_by_type() {
+		// {h} stands for the hash of the original name, which keeps different files apart.
 		$cases = [
-			[ 'https://cdn.example.net/a/evil.php', 'js', '/js/cdn.example.net/a/evil-php.js' ],
-			[ 'https://cdn.example.net/a/evil.PHP', 'js', '/js/cdn.example.net/a/evil-PHP.js' ],
-			[ 'https://cdn.example.net/a/evil.php.png', 'js', '/js/cdn.example.net/a/evil-php.png.js' ],
-			[ 'https://cdn.example.net/a/evil.phtml.x.css', 'css', '/css/cdn.example.net/a/evil-phtml.x.css' ],
-			[ 'https://cdn.example.net/sdk/js', 'js', '/js/cdn.example.net/sdk/js.js' ],
-			[ 'https://cdn.example.net/a/.js', 'js', '/js/cdn.example.net/a/unnamed.js' ],
-			[ 'https://cdn.example.net/a/app.mjs', 'js', '/js/cdn.example.net/a/app.mjs.js' ],
-			[ 'https://cdn.example.net/a/app.min', 'js', '/js/cdn.example.net/a/app.min.js' ],
-			[ 'https://cdn.example.net/a/app.JS', 'js', '/js/cdn.example.net/a/app.js' ],
+			[ 'https://cdn.example.net/a/evil.php', 'js', '/js/cdn.example.net/a/evil-php-{h}.js' ],
+			[ 'https://cdn.example.net/a/evil.PHP', 'js', '/js/cdn.example.net/a/evil-PHP-{h}.js' ],
+			[ 'https://cdn.example.net/a/evil.php.png', 'js', '/js/cdn.example.net/a/evil-php.png-{h}.js' ],
+			[ 'https://cdn.example.net/a/evil.php.js', 'js', '/js/cdn.example.net/a/evil-php-{h}.js' ],
+			[ 'https://cdn.example.net/a/evil.phtml.x.css', 'css', '/css/cdn.example.net/a/evil-phtml.x-{h}.css' ],
+			[ 'https://cdn.example.net/sdk/js', 'js', '/js/cdn.example.net/sdk/js-{h}.js' ],
+			[ 'https://cdn.example.net/a/.js', 'js', '/js/cdn.example.net/a/unnamed-{h}.js' ],
+			[ 'https://cdn.example.net/a/app.mjs', 'js', '/js/cdn.example.net/a/app.mjs-{h}.js' ],
+			[ 'https://cdn.example.net/a/app.min', 'js', '/js/cdn.example.net/a/app.min-{h}.js' ],
+			[ 'https://cdn.example.net/a/theme.php', 'css', '/css/cdn.example.net/a/theme-php-{h}.css' ],
+			// A name that already ends in the right extension keeps the path it always had.
+			[ 'https://cdn.example.net/a/app.JS', 'js', '/js/cdn.example.net/a/app.JS' ],
 			[ 'https://cdn.example.net/a/jquery.min.js', 'js', '/js/cdn.example.net/a/jquery.min.js' ],
-			[ 'https://cdn.example.net/a/style.min.css', 'css', '/css/cdn.example.net/a/style.min.css' ],
-			[ 'https://cdn.example.net/a/theme.php', 'css', '/css/cdn.example.net/a/theme-php.css' ],
+			[ 'https://cdn.example.net/a/style.min.css?ver=1', 'css', '/css/cdn.example.net/a/style.min.css' ],
 		];
 		
 		foreach ( $cases as [ $url, $type, $suffix ] ) {
-			$path = Helper::get_local_path( $url, $type );
-
-			$this->assertStringEndsWith( $suffix, $path, $url );
-			$this->assertStringEndsWith( $suffix, Helper::get_local_url( $url, $type, true ), $url );
+			$path    = Helper::get_local_path( $url, $type );
+			$pattern = '#' . str_replace( '\{h\}', '[0-9a-f]{8}', preg_quote( $suffix, '#' ) ) . '$#';
+			
+			$this->assertMatchesRegularExpression( $pattern, $path, $url );
+			$this->assertMatchesRegularExpression( $pattern, Helper::get_local_url( $url, $type, true ), $url );
 			$this->assertTrue( Helper::is_allowed_extension( basename( $path ) ), $url );
 		}
 		
 		// Different files keep different copies.
-		$this->assertNotSame( Helper::get_local_path( 'https://cdn.example.net/a/app.mjs', 'js' ), Helper::get_local_path( 'https://cdn.example.net/a/app.js', 'js' ) );
-		$this->assertNotSame( Helper::get_local_path( 'https://cdn.example.net/a/app.min', 'js' ), Helper::get_local_path( 'https://cdn.example.net/a/app.js', 'js' ) );
+		$pairs = [ [ 'app', 'app.js' ], [ 'app.min', 'app.min.js' ], [ 'app.mjs', 'app.js' ], [ 'evil.php', 'evil-php.js' ] ];
+		
+		foreach ( $pairs as [ $one, $other ] ) {
+			$this->assertNotSame( Helper::get_local_path( "https://cdn.example.net/a/$one", 'js' ), Helper::get_local_path( "https://cdn.example.net/a/$other", 'js' ), "$one vs. $other" );
+		}
 	}
-
+	
 	/**
 	 * @covers \GDPRess\Helper::is_allowed_extension
 	 */
@@ -190,8 +197,26 @@ class SecurityTest extends TestCase {
 	}
 	
 	/**
+	 * Page caches aren't flushed when the update didn't move or remove any copy.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::maybe_migrate
+	 */
+	public function test_page_caches_are_only_flushed_when_copies_changed() {
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/app.js', 'app' );
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => 'https://cdn.example.net/app.js', 'name' => 'app.js' ] ] ] );
+		update_option( Settings::GDPRESS_OPTION_DB_VERSION, '1.3.3' );
+		
+		$flushed = did_action( 'gdpress_flush_page_caches' );
+		( new Migrate() )->maybe_migrate();
+		
+		$this->assertSame( 0, did_action( 'gdpress_flush_page_caches' ) - $flushed );
+		$this->assertFileExists( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/app.js' );
+	}
+	
+	/**
 	 * Existing copies are moved to their new path before the cleanup, so they're still used after the update. A copy
-	 * with an executable extension in its name isn't moved, but removed.
+	 * with an executable extension in its name isn't moved, but removed. Page caches are flushed afterwards.
 	 *
 	 * @covers \GDPRess\Admin\Migrate::move_local_copies
 	 */
@@ -207,7 +232,9 @@ class SecurityTest extends TestCase {
 		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => $sdk, 'name' => 'js' ], [ 'href' => $script, 'name' => 'script.php' ] ] ] );
 		update_option( Settings::GDPRESS_OPTION_DB_VERSION, '1.3.3' );
 		
+		$flushed = did_action( 'gdpress_flush_page_caches' );
 		( new Migrate() )->maybe_migrate();
+		$this->assertSame( 1, did_action( 'gdpress_flush_page_caches' ) - $flushed, 'Cached pages could refer to a moved copy.' );
 		
 		$this->assertSame( 'sdk', file_get_contents( Helper::get_local_path( $sdk, 'js' ) ) );
 		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/sdk/js' );

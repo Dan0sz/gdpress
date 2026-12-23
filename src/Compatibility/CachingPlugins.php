@@ -1,0 +1,85 @@
+<?php
+/**
+ * @package   GDPRess
+ * @author    Daan van den Bergh
+ *            https://daan.dev
+ */
+
+namespace GDPRess\Compatibility;
+
+class CachingPlugins {
+	/**
+	 * Flush the entire cache of popular caching plugins, e.g. after local copies were moved, so cached pages don't
+	 * keep referring to a path that's gone. Based on OMGF's \OMGF\Compatibility\CachingPlugins::maybe_flush_cache().
+	 *
+	 * @since v1.3.4
+	 *
+	 * @return void
+	 *
+	 * @codeCoverageIgnore Because it relies on 3rd party plugins.
+	 */
+	public static function flush() {
+		// Autoptimize
+		if ( class_exists( 'autoptimizeCache' ) ) {
+			\autoptimizeCache::clearall();
+		}
+		
+		// FlyingPress
+		if ( has_action( 'flying_press_purge_all' ) ) {
+			do_action( 'flying_press_purge_all' );
+		}
+		
+		// Kinsta
+		if ( defined( 'KINSTAMU_VERSION' ) ) {
+			wp_remote_get(
+				home_url() . '/kinsta-clear-cache-all',
+				[
+					'timeout'  => 5,
+					'blocking' => false,
+				]
+			);
+		}
+		
+		// LiteSpeed Cache
+		if ( class_exists( '\LiteSpeed\Purge' ) ) {
+			do_action( 'litespeed_purge_all' );
+		}
+		
+		// SiteGround Optimizer
+		if ( function_exists( 'sg_cachepress_purge_cache' ) ) {
+			sg_cachepress_purge_cache();
+		}
+		
+		// W3 Total Cache
+		if ( function_exists( 'w3tc_flush_all' ) ) {
+			w3tc_flush_all();
+		}
+		
+		// WP Fastest Cache
+		if ( function_exists( 'wpfc_clear_all_cache' ) ) {
+			wpfc_clear_all_cache();
+		}
+		
+		// WP-Optimize
+		if ( function_exists( 'wpo_cache_flush' ) ) {
+			wpo_cache_flush();
+		}
+		
+		// WP Rocket
+		if ( function_exists( 'rocket_clean_domain' ) ) {
+			rocket_clean_domain();
+		}
+		
+		// WP Super Cache
+		if ( function_exists( 'wp_cache_clear_cache' ) ) {
+			wp_cache_clear_cache();
+		}
+		
+		/**
+		 * Fires after GDPRess flushed the caches of popular caching plugins, so other caches can be flushed too.
+		 *
+		 * @since v1.3.4
+		 */
+		do_action( 'gdpress_flush_page_caches' );
+	}
+}

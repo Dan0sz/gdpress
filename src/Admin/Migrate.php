@@ -7,6 +7,7 @@
 
 namespace GDPRess\Admin;
 
+use GDPRess\Compatibility\CachingPlugins;
 use GDPRess\Helper;
 
 class Migrate {
@@ -23,7 +24,7 @@ class Migrate {
 	public function __construct() {
 		add_action( 'init', [ $this, 'maybe_migrate' ], 1 );
 		add_action( self::DELETE_OLD_FILES_HOOK, [ $this, 'delete_old_files' ] );
-		add_action( self::CLEANUP_HOOK, [ $this, 'clean_up_cache_dir' ] );
+		add_action( self::CLEANUP_HOOK, [ $this, 'retry_clean_up' ] );
 	}
 	
 	/**
@@ -50,8 +51,10 @@ class Migrate {
 		}
 
 		if ( version_compare( $db_version, '1.3.4', '<' ) ) {
-			$this->move_local_copies();
-			$this->clean_up_cache_dir();
+			// Cached pages could refer to a copy that was moved or removed.
+			if ( $this->move_local_copies() + $this->clean_up_cache_dir() ) {
+				CachingPlugins::flush();
+			}
 		}
 
 		update_option( Settings::GDPRESS_OPTION_DB_VERSION, GDPRESS_DB_VERSION );
@@ -67,13 +70,14 @@ class Migrate {
 	 *
 	 * @since v1.3.4
 	 *
-	 * @return void
+	 * @return int The number of moved copies.
 	 */
 	private function move_local_copies() {
 		$requests = maybe_unserialize( Helper::requests( true ) );
+		$moved    = 0;
 		
 		if ( ! is_array( $requests ) ) {
-			return;
+			return $moved;
 		}
 		
 		foreach ( $requests as $type => $type_requests ) {
@@ -94,9 +98,14 @@ class Migrate {
 				}
 				
 				wp_mkdir_p( dirname( $new ) );
-				@rename( $old, $new );
+				
+				if ( @rename( $old, $new ) ) {
+					$moved ++;
+				}
 			}
 		}
+		
+		return $moved;
 	}
 	
 	/**
@@ -109,18 +118,34 @@ class Migrate {
 	 *
 	 * @since v1.3.4
 	 *
-	 * @action gdpress_cleanup_cache_dir
-	 *
-	 * @return void
+	 * @return int The number of removed files.
 	 */
 	public function clean_up_cache_dir() {
 		$root     = wp_normalize_path( GDPRESS_CACHE_ABSPATH );
-		$complete = ! is_dir( $root ) || $this->clean_up_dir( $root, [ "$root/.htaccess", "$root/index.php" ] );
+		$removed  = 0;
+		$complete = ! is_dir( $root ) || $this->clean_up_dir( $root, $removed, [ "$root/.htaccess", "$root/index.php" ] );
 		
 		Helper::protect_cache_dir();
 		
 		if ( ! $complete && ! wp_next_scheduled( self::CLEANUP_HOOK ) ) {
 			wp_schedule_single_event( time() + DAY_IN_SECONDS, self::CLEANUP_HOOK );
+		}
+		
+		return $removed;
+	}
+	
+	/**
+	 * Retry a cleanup that couldn't finish.
+	 *
+	 * @since v1.3.4
+	 *
+	 * @action gdpress_cleanup_cache_dir
+	 *
+	 * @return void
+	 */
+	public function retry_clean_up() {
+		if ( $this->clean_up_cache_dir() ) {
+			CachingPlugins::flush();
 		}
 	}
 	
@@ -129,11 +154,12 @@ class Migrate {
 	 * Symlinks are skipped, not followed.
 	 *
 	 * @param string   $dir
-	 * @param string[] $keep Paths to leave in place.
+	 * @param int      $removed Incremented for each removed file.
+	 * @param string[] $keep    Paths to leave in place.
 	 *
 	 * @return bool False if something couldn't be read or deleted.
 	 */
-	private function clean_up_dir( $dir, $keep = [] ) {
+	private function clean_up_dir( $dir, &$removed, $keep = [] ) {
 		$entries = @scandir( $dir );
 		
 		if ( $entries === false ) {
@@ -150,7 +176,7 @@ class Migrate {
 			}
 			
 			if ( is_dir( $path ) ) {
-				$complete = $this->clean_up_dir( $path ) && $complete;
+				$complete = $this->clean_up_dir( $path, $removed ) && $complete;
 				
 				if ( [ '.', '..' ] === array_values( (array) @scandir( $path ) ) ) {
 					@rmdir( $path );
@@ -159,7 +185,13 @@ class Migrate {
 				continue;
 			}
 			
-			if ( ! Helper::is_allowed_extension( $entry ) && ! @unlink( $path ) ) {
+			if ( Helper::is_allowed_extension( $entry ) ) {
+				continue;
+			}
+			
+			if ( @unlink( $path ) ) {
+				$removed ++;
+			} else {
 				$complete = false;
 			}
 		}
