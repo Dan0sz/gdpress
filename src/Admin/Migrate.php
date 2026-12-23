@@ -17,6 +17,12 @@ class Migrate {
 	const CLEANUP_HOOK = 'gdpress_cleanup_cache_dir';
 	
 	/**
+	 * @var string[] Old copies whose move or copy to their new path failed in this request. The cleanup keeps them, so
+	 *               a retry can transfer them later.
+	 */
+	private $failed = [];
+	
+	/**
 	 * Build class.
 	 *
 	 * @return void
@@ -41,6 +47,8 @@ class Migrate {
 		if ( version_compare( $db_version, GDPRESS_DB_VERSION, '>=' ) ) {
 			return;
 		}
+		
+		$this->failed = [];
 		
 		if ( version_compare( $db_version, '1.3.2', '<' ) ) {
 			$this->merge_requests();
@@ -101,6 +109,8 @@ class Migrate {
 				
 				if ( @rename( $old, $new ) ) {
 					$moved ++;
+				} else {
+					$this->failed[] = $old;
 				}
 			}
 		}
@@ -150,7 +160,8 @@ class Migrate {
 	 * @return void
 	 */
 	public function retry_clean_up() {
-		$moved = $this->move_local_copies();
+		$this->failed = [];
+		$moved        = $this->move_local_copies();
 		
 		$this->copy_local_files();
 		
@@ -161,13 +172,13 @@ class Migrate {
 	
 	/**
 	 * Remove the non-allowlisted files in $dir and its subdirectories, and the directories this leaves empty.
-	 * Symlinks are skipped, not followed.
+	 * Symlinks are skipped, not followed. Old copies whose transfer failed in this request are kept for the retry.
 	 *
 	 * @param string   $dir
 	 * @param int      $removed Incremented for each removed file.
 	 * @param string[] $keep    Paths to leave in place.
 	 *
-	 * @return bool False if something couldn't be read or deleted.
+	 * @return bool False if something couldn't be read or deleted, or was kept for the retry.
 	 */
 	private function clean_up_dir( $dir, &$removed, $keep = [] ) {
 		$entries = @scandir( $dir );
@@ -196,6 +207,13 @@ class Migrate {
 			}
 			
 			if ( Helper::is_allowed_extension( $entry ) ) {
+				continue;
+			}
+			
+			// Its move or copy to the new path failed, so keep it for the retry.
+			if ( in_array( wp_normalize_path( $path ), array_map( 'wp_normalize_path', $this->failed ), true ) ) {
+				$complete = false;
+				
 				continue;
 			}
 			
@@ -308,10 +326,10 @@ class Migrate {
 					continue;
 				}
 				
-				if ( 'css' === $type ) {
-					$this->copy_stylesheet( $old, $new, Helper::is_google_fonts_request( $url ) );
-				} else {
-					$this->copy_file( $old, $new );
+				$copied = 'css' === $type ? $this->copy_stylesheet( $old, $new, Helper::is_google_fonts_request( $url ) ) : $this->copy_file( $old, $new );
+				
+				if ( $copied === false ) {
+					$this->failed[] = $old;
 				}
 			}
 		}
@@ -372,7 +390,7 @@ class Migrate {
 	 * @param string $new
 	 * @param bool   $is_google_fonts
 	 *
-	 * @return void
+	 * @return bool|null True if copied, false if copying failed, null if it's skipped on purpose (it's downloaded again).
 	 */
 	private function copy_stylesheet( $old, $new, $is_google_fonts ) {
 		$contents = (string) file_get_contents( $old );
@@ -383,7 +401,7 @@ class Migrate {
 		
 		// The host of fonts with an absolute URL is unknown, unless it's a Google Fonts stylesheet.
 		if ( ! $is_google_fonts && preg_match( $pattern, $contents ) ) {
-			return;
+			return null;
 		}
 		
 		$css_dir = wp_normalize_path( (string) realpath( GDPRESS_CACHE_ABSPATH . '/css' ) ) . '/';
@@ -410,17 +428,20 @@ class Migrate {
 				$fonts[] = substr( $file, strlen( $css_dir ) );
 			} elseif ( $is_local ) {
 				// Incomplete, so let it be downloaded again.
-				return;
+				return null;
 			}
 		}
 		
 		foreach ( $fonts as $font ) {
-			$this->copy_file( $css_dir . $font, "$css_dir$host/$font" );
+			// Only fill in what's missing: a font that's there already (e.g. downloaded since) is newer.
+			if ( ! is_file( "$css_dir$host/$font" ) && ! $this->copy_file( $css_dir . $font, "$css_dir$host/$font" ) ) {
+				return false;
+			}
 		}
 		
 		wp_mkdir_p( dirname( $new ) );
 		
-		file_put_contents( $new, preg_replace( $pattern, "$css_url$host/", $contents ) );
+		return false !== @file_put_contents( $new, preg_replace( $pattern, "$css_url$host/", $contents ) );
 	}
 	
 	/**
@@ -438,12 +459,12 @@ class Migrate {
 	 * @param string $old
 	 * @param string $new
 	 *
-	 * @return void
+	 * @return bool Whether it was copied.
 	 */
 	private function copy_file( $old, $new ) {
 		wp_mkdir_p( dirname( $new ) );
 		
-		copy( $old, $new );
+		return @copy( $old, $new );
 	}
 	
 	/**

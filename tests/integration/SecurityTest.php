@@ -303,6 +303,71 @@ class SecurityTest extends TestCase {
 	}
 	
 	/**
+	 * Copying a stylesheet from before 1.3.2 doesn't replace a font that's already at its new path, because that one
+	 * is newer (e.g. downloaded since).
+	 *
+	 * @covers \GDPRess\Admin\Migrate::copy_stylesheet
+	 */
+	public function test_old_fonts_dont_replace_newer_ones() {
+		$files = [
+			'/css/gdpress-one/css/style.css'                    => "@font-face{src:url( '../fonts/font.woff2?v=1' )}",
+			'/css/gdpress-one/fonts/font.woff2'                 => 'old font',
+			'/css/cdn.example.net/gdpress-one/fonts/font.woff2' => 'new font',
+		];
+		
+		foreach ( $files as $rel => $contents ) {
+			wp_mkdir_p( dirname( GDPRESS_CACHE_ABSPATH . $rel ) );
+			file_put_contents( GDPRESS_CACHE_ABSPATH . $rel, $contents );
+		}
+		
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'css' => [ [ 'href' => 'https://cdn.example.net/gdpress-one/css/style.css?ver=1', 'name' => 'style.css' ] ] ] );
+		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
+		
+		( new Migrate() )->maybe_migrate();
+		
+		$this->assertFileExists( GDPRESS_CACHE_ABSPATH . '/css/cdn.example.net/gdpress-one/css/style.css' );
+		$this->assertSame( 'new font', file_get_contents( GDPRESS_CACHE_ABSPATH . '/css/cdn.example.net/gdpress-one/fonts/font.woff2' ) );
+	}
+	
+	/**
+	 * When copying an old copy to its new path fails, the cleanup keeps the old copy and the retry copies it later.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::clean_up_cache_dir
+	 * @covers \GDPRess\Admin\Migrate::retry_clean_up
+	 */
+	public function test_old_copy_is_kept_when_its_transfer_fails() {
+		$sdk  = 'https://cdn.example.net/sdk/js';
+		$host = GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net';
+		
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js/sdk' );
+		wp_mkdir_p( $host );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/sdk/js', 'sdk' );
+		file_put_contents( "$host/other.js", 'other' ); // So the cleanup doesn't remove the (otherwise empty) directory.
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => $sdk, 'name' => 'js' ] ] ] );
+		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
+		chmod( $host, 0555 );
+		
+		try {
+			if ( is_writable( $host ) ) {
+				$this->markTestSkipped( 'Running as a user that can write any directory.' );
+			}
+			
+			$migrate = new Migrate();
+			$migrate->maybe_migrate();
+			
+			$this->assertFileExists( GDPRESS_CACHE_ABSPATH . '/js/sdk/js', 'The old copy must stay while its new copy is missing.' );
+			$this->assertNotFalse( wp_next_scheduled( Migrate::CLEANUP_HOOK ) );
+		} finally {
+			chmod( $host, 0755 );
+		}
+		
+		$migrate->retry_clean_up();
+		
+		$this->assertSame( 'sdk', file_get_contents( Helper::get_local_path( $sdk, 'js' ) ) );
+		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/sdk/js' );
+	}
+	
+	/**
 	 * The update moves an old copy to its new path, also when another file has a name that looks like that path.
 	 *
 	 * @covers \GDPRess\Admin\Migrate::move_local_copies
