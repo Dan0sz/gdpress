@@ -56,7 +56,7 @@ class Ajax {
 		 */
 		$token = wp_generate_password( 32, false );
 
-		set_transient( OutputProcessor::SCAN_TOKEN_TRANSIENT, $token, 5 * MINUTE_IN_SECONDS );
+		set_transient( OutputProcessor::get_scan_token_transient( $token ), 1, 5 * MINUTE_IN_SECONDS );
 
 		$site_url = add_query_arg(
 			[
@@ -66,7 +66,10 @@ class Ajax {
 			get_home_url()
 		);
 		$response = wp_remote_get( $site_url, [ 'timeout' => 60 ] );
-		
+
+		// The token is single-use; also drop it if the loopback didn't need it (e.g. nothing new to download).
+		delete_transient( OutputProcessor::get_scan_token_transient( $token ) );
+
 		if ( is_wp_error( $response ) ) {
 			/**
 			 * Dies eventually, so no need to return.

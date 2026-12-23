@@ -105,7 +105,7 @@ class Download {
 		
 		if ( is_wp_error( $tmp ) ) {
 			/** @var \WP_Error $tmp */
-			Notice::set_notice( sprintf( __( 'Ouch! GDPRess encountered an error while downloading <code>%s</code>', 'gdpr-press' ), basename( $url ) ) . ': ' . $tmp->get_error_message(), 'error', 'all', 'gdpress-download-failed' );
+			Notice::set_notice( sprintf( __( 'Ouch! GDPRess encountered an error while downloading <code>%s</code>', 'gdpr-press' ), esc_html( basename( $url ) ) ) . ': ' . esc_html( $tmp->get_error_message() ), 'error', 'all', 'gdpress-download-failed' );
 			
 			return '';
 		}
@@ -173,7 +173,7 @@ class Download {
 				$path = Helper::get_local_path( $dir, 'css', false );
 				
 				if ( ! $path ) {
-					Notice::set_notice( sprintf( __( 'Ouch! GDPRess encountered an error while determining the local path for <code>%s</code>.', 'gdpr-press' ), $url ), 'error', 'gdpress-settings-manage', 'gdpress-path-error' );
+					Notice::set_notice( sprintf( __( 'Ouch! GDPRess encountered an error while determining the local path for <code>%s</code>.', 'gdpr-press' ), esc_html( $url ) ), 'error', 'gdpress-settings-manage', 'gdpress-path-error' );
 					
 					continue;
 				}
@@ -206,7 +206,7 @@ class Download {
 				 * Copy font file.
 				 */
 				if ( ! copy( $tmp, trailingslashit( $path ) . $filename ) ) {
-					Notice::set_notice( sprintf( __( 'Ouch! GDPRess failed to copy font file <code>%s</code>.', 'gdpr-press' ), $filename ), 'error', 'gdpress-settings-manage', 'gdpress-copy-error' );
+					Notice::set_notice( sprintf( __( 'Ouch! GDPRess failed to copy font file <code>%s</code>.', 'gdpr-press' ), esc_html( $filename ) ), 'error', 'gdpress-settings-manage', 'gdpress-copy-error' );
 				}
 				
 				@unlink( $tmp );

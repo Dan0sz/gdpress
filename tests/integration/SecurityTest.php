@@ -16,17 +16,19 @@ use GDPRess\OutputProcessor;
 use GDPRess\Tests\TestCase;
 
 class SecurityTest extends TestCase {
+	const TOKEN = 'correct-token';
+
 	public function setUp(): void {
 		parent::setUp();
 
 		$this->rrmdir( GDPRESS_CACHE_ABSPATH );
-		delete_transient( OutputProcessor::SCAN_TOKEN_TRANSIENT );
+		delete_transient( OutputProcessor::get_scan_token_transient( self::TOKEN ) );
 		unset( $_GET[ OutputProcessor::SCAN_TOKEN_ARG ] );
 	}
 
 	public function tearDown(): void {
 		$this->rrmdir( GDPRESS_CACHE_ABSPATH );
-		delete_transient( OutputProcessor::SCAN_TOKEN_TRANSIENT );
+		delete_transient( OutputProcessor::get_scan_token_transient( self::TOKEN ) );
 		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
 		unset( $_GET[ OutputProcessor::SCAN_TOKEN_ARG ] );
 
@@ -34,8 +36,8 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
-	 * A local copy always gets the extension of its type, whatever the external URL ends in, so it
-	 * can never be saved as a file with an executable extension.
+	 * A local copy always gets the extension of its type, whatever the external URL ends in, and no
+	 * executable extension is left anywhere in its name.
 	 *
 	 * @covers \GDPRess\Helper::get_local_path
 	 * @covers \GDPRess\Helper::get_local_url
@@ -44,7 +46,11 @@ class SecurityTest extends TestCase {
 		$cases = [
 			[ 'https://cdn.example.net/a/evil.php', 'js', '/js/cdn.example.net/a/evil.js' ],
 			[ 'https://cdn.example.net/a/evil.PHP', 'js', '/js/cdn.example.net/a/evil.js' ],
+			[ 'https://cdn.example.net/a/evil.php.png', 'js', '/js/cdn.example.net/a/evil-php.js' ],
+			[ 'https://cdn.example.net/a/evil.phtml.x.css', 'css', '/css/cdn.example.net/a/evil-phtml.x.css' ],
 			[ 'https://cdn.example.net/sdk/js', 'js', '/js/cdn.example.net/sdk/js.js' ],
+			[ 'https://cdn.example.net/a/.js', 'js', '/js/cdn.example.net/a/unnamed.js' ],
+			[ 'https://cdn.example.net/a/jquery.min.js', 'js', '/js/cdn.example.net/a/jquery.min.js' ],
 			[ 'https://cdn.example.net/a/style.min.css', 'css', '/css/cdn.example.net/a/style.min.css' ],
 			[ 'https://cdn.example.net/a/theme.php', 'css', '/css/cdn.example.net/a/theme.css' ],
 		];
@@ -54,9 +60,7 @@ class SecurityTest extends TestCase {
 
 			$this->assertStringEndsWith( $suffix, $path, $url );
 			$this->assertStringEndsWith( $suffix, Helper::get_local_url( $url, $type, true ), $url );
-
-			$ext = strtolower( pathinfo( $path, PATHINFO_EXTENSION ) );
-			$this->assertContains( $ext, [ 'js', 'css' ], "Unexpected extension for $url" );
+			$this->assertTrue( Helper::is_allowed_extension( basename( $path ) ), $url );
 		}
 	}
 
@@ -64,30 +68,78 @@ class SecurityTest extends TestCase {
 	 * @covers \GDPRess\Helper::is_allowed_extension
 	 */
 	public function test_only_assets_and_fonts_are_allowed() {
-		foreach ( [ 'app.js', 'style.css', 'font.woff2', 'font.WOFF', 'f.ttf', 'f.otf', 'f.eot' ] as $name ) {
+		foreach ( [ 'app.js', 'jquery.min.js', 'app.phpunit.js', 'style.css', 'font.woff2', 'font.WOFF', 'f.ttf', 'f.otf', 'f.eot' ] as $name ) {
 			$this->assertTrue( Helper::is_allowed_extension( $name ), $name );
 		}
 
-		foreach ( [ 'shell.php', 'shell.phtml', 'shell.phar', 'x.php5', 'noext', '.htaccess', 'a.html' ] as $name ) {
+		$not_allowed = [ 'shell.php', 'shell.phtml', 'shell.phar', 'x.php5', 'noext', '.htaccess', 'a.html', 'font.php.woff2', 'x.php.js', 'x.PHTML.css' ];
+
+		foreach ( $not_allowed as $name ) {
 			$this->assertFalse( Helper::is_allowed_extension( $name ), $name );
+		}
+
+		// The executable check also applies when the allowlist is filtered.
+		$allow_php = fn( $extensions ) => array_merge( $extensions, [ 'php' ] );
+
+		add_filter( 'gdpress_allowed_extensions', $allow_php );
+		$this->assertFalse( Helper::is_allowed_extension( 'shell.php' ) );
+		remove_filter( 'gdpress_allowed_extensions', $allow_php );
+	}
+
+	/**
+	 * Comments and the contents of raw text elements (e.g. an inline script) aren't markup, so nothing
+	 * in there is detected as an external resource. Real tags still are.
+	 *
+	 * @covers \GDPRess\OutputProcessor::get_external_requests
+	 */
+	public function test_only_real_tags_are_detected() {
+		$html = '<!DOCTYPE html><html><head><title><link rel="stylesheet" href="https://cdn.example.org/title.css"></title>'
+		        . '<script type="application/ld+json">{"a":"<script src=\'https://cdn.example.org/json.js\'></script>"}</script>'
+		        . '<script>var b = "<link rel=\'stylesheet\' href=\'https://cdn.example.org/inline.css\'>";</script>'
+		        . '<!-- <script src="https://cdn.example.org/comment.js"></script> -->'
+		        . '<script src="https://cdn.example.net/real/widget.js?ver=1"></script>'
+		        . '<link rel="stylesheet" href="https://cdn.example.net/real/style.css">'
+		        . '</head><body><textarea><script src="https://cdn.example.org/textarea.js"></script></textarea></body></html>';
+
+		$method = new \ReflectionMethod( OutputProcessor::class, 'get_external_requests' );
+		$method->setAccessible( true );
+
+		$requests = $method->invoke( new OutputProcessor(), $html );
+
+		$this->assertSame( [ 'https://cdn.example.net/real/widget.js?ver=1' ], array_column( $requests['js'] ?? [], 'href' ) );
+		$this->assertSame( [ 'https://cdn.example.net/real/style.css' ], array_column( $requests['css'] ?? [], 'href' ) );
+	}
+
+	/**
+	 * @covers \GDPRess\Helper::is_google_fonts_request
+	 */
+	public function test_google_fonts_are_detected_by_host() {
+		foreach ( [ 'https://fonts.googleapis.com/css2?family=Roboto', '//fonts.googleapis.com/css?family=Inter&#038;display=swap', 'https://fonts.googleapis.com/icon?family=Material+Icons', 'https://fonts.gstatic.com/s/roboto/v1/a.woff2' ] as $url ) {
+			$this->assertTrue( Helper::is_google_fonts_request( $url ), $url );
+		}
+
+		foreach ( [ 'https://cdn.example.net/x.js?src=fonts.gstatic.com', 'https://cdn.example.net/fonts.googleapis.com/css', 'https://fonts.googleapis.com/other' ] as $url ) {
+			$this->assertFalse( Helper::is_google_fonts_request( $url ), $url );
 		}
 	}
 
 	/**
 	 * On update, any file in the cache directory with a non-allowlisted extension is removed, and the
-	 * directory is given its .htaccess and index.php.
+	 * directory gets its index.php. A .htaccess the site owner wrote is left as is.
 	 *
 	 * @covers \GDPRess\Admin\Migrate::maybe_migrate
 	 * @covers \GDPRess\Helper::protect_cache_dir
 	 */
 	public function test_cleanup_removes_non_allowlisted_files() {
 		$keep   = [ '/js/host/app.js', '/css/host/style.css', '/css/host/font.woff2' ];
-		$remove = [ '/js/host/leftover.php', '/css/host/leftover.phtml', '/js/host/leftover' ];
+		$remove = [ '/js/host/leftover.php', '/css/host/leftover.phtml', '/js/host/leftover', '/js/host/leftover.php.js', '/css/host/font.php.woff2' ];
 
 		foreach ( array_merge( $keep, $remove ) as $rel ) {
 			wp_mkdir_p( dirname( GDPRESS_CACHE_ABSPATH . $rel ) );
 			file_put_contents( GDPRESS_CACHE_ABSPATH . $rel, 'x' );
 		}
+
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/.htaccess', "# Site owner's rules\n" );
 
 		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
 		( new Migrate() )->maybe_migrate();
@@ -100,8 +152,32 @@ class SecurityTest extends TestCase {
 			$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . $rel, $rel );
 		}
 
-		$this->assertFileExists( GDPRESS_CACHE_ABSPATH . '/.htaccess' );
+		$this->assertSame( "# Site owner's rules\n", file_get_contents( GDPRESS_CACHE_ABSPATH . '/.htaccess' ) );
 		$this->assertFileExists( GDPRESS_CACHE_ABSPATH . '/index.php' );
+	}
+
+	/**
+	 * GDPRess writes its own .htaccess when there is none, and refreshes it when the rules change, but
+	 * writes nothing when the rules are filtered out.
+	 *
+	 * @covers \GDPRess\Helper::protect_cache_dir
+	 */
+	public function test_htaccess_is_written_unless_filtered_out() {
+		$htaccess = GDPRESS_CACHE_ABSPATH . '/.htaccess';
+
+		Helper::protect_cache_dir();
+		$this->assertStringStartsWith( '# GDPRess', file_get_contents( $htaccess ) );
+		$this->assertStringNotContainsString( 'Options', file_get_contents( $htaccess ) );
+
+		file_put_contents( $htaccess, "# GDPRess: outdated rules\n" );
+		Helper::protect_cache_dir();
+		$this->assertStringContainsString( 'FilesMatch', file_get_contents( $htaccess ) );
+
+		unlink( $htaccess );
+		add_filter( 'gdpress_cache_dir_htaccess', '__return_empty_string' );
+		Helper::protect_cache_dir();
+		remove_filter( 'gdpress_cache_dir_htaccess', '__return_empty_string' );
+		$this->assertFileDoesNotExist( $htaccess );
 	}
 
 	/**
@@ -111,7 +187,7 @@ class SecurityTest extends TestCase {
 	 * @covers \GDPRess\OutputProcessor::has_valid_scan_token
 	 */
 	public function test_scan_token_is_single_use() {
-		set_transient( OutputProcessor::SCAN_TOKEN_TRANSIENT, 'correct-token', 300 );
+		set_transient( OutputProcessor::get_scan_token_transient( self::TOKEN ), 1, 300 );
 
 		$check = function () {
 			$method = new \ReflectionMethod( OutputProcessor::class, 'has_valid_scan_token' );
@@ -120,12 +196,14 @@ class SecurityTest extends TestCase {
 			return $method->invoke( new OutputProcessor() );
 		};
 
-		$_GET[ OutputProcessor::SCAN_TOKEN_ARG ] = 'wrong-token';
-		$this->assertFalse( $check(), 'Wrong token must be rejected.' );
+		$this->assertFalse( $check(), 'A missing token must be rejected.' );
 
-		$_GET[ OutputProcessor::SCAN_TOKEN_ARG ] = 'correct-token';
-		$this->assertTrue( $check(), 'Correct token must be accepted once.' );
-		$this->assertFalse( $check(), 'Token must be consumed after first use.' );
+		$_GET[ OutputProcessor::SCAN_TOKEN_ARG ] = 'wrong-token';
+		$this->assertFalse( $check(), 'A wrong token must be rejected.' );
+
+		$_GET[ OutputProcessor::SCAN_TOKEN_ARG ] = self::TOKEN;
+		$this->assertTrue( $check(), 'The correct token must be accepted once.' );
+		$this->assertFalse( $check(), 'The token must be consumed after its first use.' );
 	}
 
 	/**

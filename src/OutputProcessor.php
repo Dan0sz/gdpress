@@ -14,8 +14,10 @@ use GDPRess\Admin\Settings;
 class OutputProcessor {
 
 	/**
-	 * Transient that holds the one-time token for an admin-initiated scan, and the query arg that
-	 * carries it on the loopback request.
+	 * Prefix of the transient that marks a one-time token of an admin-initiated scan as valid, and the
+	 * query arg that carries the token on the loopback request.
+	 *
+	 * @see OutputProcessor::get_scan_token_transient()
 	 */
 	const SCAN_TOKEN_TRANSIENT = 'gdpress_scan_token';
 	const SCAN_TOKEN_ARG       = 'gdpress_scan_token';
@@ -142,6 +144,9 @@ class OutputProcessor {
 	 * @return array
 	 */
 	private function get_external_requests( $html ) {
+		// Only look at markup the browser parses as tags: not comments, nor the contents of a script, style, etc.
+		$html = $this->strip_raw_text( $html );
+
 		// Match <link> opening tags that declare rel="stylesheet". A <link> has no element body,
 		// so the href is always an attribute of the tag itself.
 		preg_match_all( '/<link\b[^>]*?\bstylesheet\b[^>]*>/i', $html, $stylesheets );
@@ -167,6 +172,52 @@ class OutputProcessor {
 		return $external_reqs;
 	}
 	
+	/**
+	 * Remove HTML comments and the contents of raw text elements (script, style, textarea, title, template),
+	 * keeping their opening tags. Text in there, e.g. reflected request data in an inline JSON-LD script, is
+	 * never parsed as markup by a browser, so it mustn't be detected as an external resource either.
+	 *
+	 * The opening tags are kept verbatim, so the attribute values found in the result can still be replaced
+	 * in the original HTML. If a comment or element isn't closed, everything after it is dropped.
+	 *
+	 * @param string $html
+	 *
+	 * @return string
+	 */
+	private function strip_raw_text( $html ) {
+		$result = '';
+		$offset = 0;
+
+		while ( preg_match( '/<!--|<(script|style|textarea|title|template)\b[^>]*>/i', $html, $match, PREG_OFFSET_CAPTURE, $offset ) ) {
+			$start = $match[0][1];
+
+			if ( $match[0][0] === '<!--' ) {
+				$result .= substr( $html, $offset, $start - $offset );
+				$end     = strpos( $html, '-->', $start + 4 );
+
+				if ( $end === false ) {
+					return $result;
+				}
+
+				$offset = $end + 3;
+
+				continue;
+			}
+
+			$tag_end = $start + strlen( $match[0][0] );
+			$result .= substr( $html, $offset, $tag_end - $offset );
+			$close   = stripos( $html, '</' . $match[1][0], $tag_end );
+
+			if ( $close === false ) {
+				return $result;
+			}
+
+			$offset = $close;
+		}
+
+		return $result . substr( $html, $offset );
+	}
+
 	/**
 	 * Build a processable array from $stylesheets.
 	 *
@@ -451,6 +502,18 @@ class OutputProcessor {
 	}
 
 	/**
+	 * The transient that marks $token as a valid scan token. Each scan gets its own, so scans started at
+	 * the same time don't invalidate each other. The token itself isn't stored, only a hash of it.
+	 *
+	 * @param string $token
+	 *
+	 * @return string
+	 */
+	public static function get_scan_token_transient( $token ) {
+		return self::SCAN_TOKEN_TRANSIENT . '_' . hash( 'sha256', (string) $token );
+	}
+
+	/**
 	 * Validate the one-time scan token set by Admin\Ajax::fetch(). The token is consumed on the first
 	 * valid check, so a leaked URL can't keep triggering downloads.
 	 *
@@ -463,13 +526,13 @@ class OutputProcessor {
 			return false;
 		}
 
-		$stored = get_transient( self::SCAN_TOKEN_TRANSIENT );
+		$transient = self::get_scan_token_transient( $provided );
 
-		if ( ! is_string( $stored ) || $stored === '' || ! hash_equals( $stored, $provided ) ) {
+		if ( ! get_transient( $transient ) ) {
 			return false;
 		}
 
-		delete_transient( self::SCAN_TOKEN_TRANSIENT );
+		delete_transient( $transient );
 
 		return true;
 	}

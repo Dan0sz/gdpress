@@ -67,30 +67,40 @@ class Migrate {
 		if ( ! is_dir( GDPRESS_CACHE_ABSPATH ) ) {
 			return;
 		}
-
-		$files = new \RecursiveIteratorIterator(
-			new \RecursiveDirectoryIterator( GDPRESS_CACHE_ABSPATH, \FilesystemIterator::SKIP_DOTS ),
-			\RecursiveIteratorIterator::CHILD_FIRST
-		);
-
-		foreach ( $files as $file ) {
-			$path = $file->getPathname();
-
-			if ( $file->isLink() ) {
-				continue;
-			}
-
-			if ( $file->isDir() ) {
-				if ( ! array_diff( (array) scandir( $path ), [ '.', '..' ] ) ) {
-					@rmdir( $path );
+		
+		$root = wp_normalize_path( GDPRESS_CACHE_ABSPATH );
+		
+		// Local copies are always stored in a subdirectory (type and host), so these can't be one.
+		$keep = [ "$root/.htaccess", "$root/index.php" ];
+		
+		try {
+			$files = new \RecursiveIteratorIterator(
+				new \RecursiveDirectoryIterator( GDPRESS_CACHE_ABSPATH, \FilesystemIterator::SKIP_DOTS ),
+				\RecursiveIteratorIterator::CHILD_FIRST
+			);
+			
+			foreach ( $files as $file ) {
+				$path = $file->getPathname();
+				
+				if ( $file->isLink() || in_array( wp_normalize_path( $path ), $keep, true ) ) {
+					continue;
 				}
-
-				continue;
+				
+				if ( $file->isDir() ) {
+					if ( ! array_diff( (array) scandir( $path ), [ '.', '..' ] ) ) {
+						@rmdir( $path );
+					}
+					
+					continue;
+				}
+				
+				if ( ! Helper::is_allowed_extension( $file->getFilename() ) ) {
+					wp_delete_file( $path );
+				}
 			}
-
-			if ( ! Helper::is_allowed_extension( $file->getFilename() ) ) {
-				wp_delete_file( $path );
-			}
+		} catch ( \Exception $e ) {
+			// An unreadable directory mustn't break the site. The next cache flush empties it anyway.
+			return;
 		}
 	}
 
