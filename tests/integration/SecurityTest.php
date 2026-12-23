@@ -22,13 +22,13 @@ class SecurityTest extends TestCase {
 		parent::setUp();
 
 		$this->rrmdir( GDPRESS_CACHE_ABSPATH );
-		delete_transient( OutputProcessor::get_scan_token_transient( self::TOKEN ) );
+		delete_option( OutputProcessor::get_scan_token_option( self::TOKEN ) );
 		unset( $_GET[ OutputProcessor::SCAN_TOKEN_ARG ] );
 	}
 
 	public function tearDown(): void {
 		$this->rrmdir( GDPRESS_CACHE_ABSPATH );
-		delete_transient( OutputProcessor::get_scan_token_transient( self::TOKEN ) );
+		delete_option( OutputProcessor::get_scan_token_option( self::TOKEN ) );
 		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
 		unset( $_GET[ OutputProcessor::SCAN_TOKEN_ARG ] );
 
@@ -44,17 +44,20 @@ class SecurityTest extends TestCase {
 	 */
 	public function test_local_copy_extension_is_forced_by_type() {
 		$cases = [
-			[ 'https://cdn.example.net/a/evil.php', 'js', '/js/cdn.example.net/a/evil.js' ],
-			[ 'https://cdn.example.net/a/evil.PHP', 'js', '/js/cdn.example.net/a/evil.js' ],
-			[ 'https://cdn.example.net/a/evil.php.png', 'js', '/js/cdn.example.net/a/evil-php.js' ],
+			[ 'https://cdn.example.net/a/evil.php', 'js', '/js/cdn.example.net/a/evil-php.js' ],
+			[ 'https://cdn.example.net/a/evil.PHP', 'js', '/js/cdn.example.net/a/evil-PHP.js' ],
+			[ 'https://cdn.example.net/a/evil.php.png', 'js', '/js/cdn.example.net/a/evil-php.png.js' ],
 			[ 'https://cdn.example.net/a/evil.phtml.x.css', 'css', '/css/cdn.example.net/a/evil-phtml.x.css' ],
 			[ 'https://cdn.example.net/sdk/js', 'js', '/js/cdn.example.net/sdk/js.js' ],
 			[ 'https://cdn.example.net/a/.js', 'js', '/js/cdn.example.net/a/unnamed.js' ],
+			[ 'https://cdn.example.net/a/app.mjs', 'js', '/js/cdn.example.net/a/app.mjs.js' ],
+			[ 'https://cdn.example.net/a/app.min', 'js', '/js/cdn.example.net/a/app.min.js' ],
+			[ 'https://cdn.example.net/a/app.JS', 'js', '/js/cdn.example.net/a/app.js' ],
 			[ 'https://cdn.example.net/a/jquery.min.js', 'js', '/js/cdn.example.net/a/jquery.min.js' ],
 			[ 'https://cdn.example.net/a/style.min.css', 'css', '/css/cdn.example.net/a/style.min.css' ],
-			[ 'https://cdn.example.net/a/theme.php', 'css', '/css/cdn.example.net/a/theme.css' ],
+			[ 'https://cdn.example.net/a/theme.php', 'css', '/css/cdn.example.net/a/theme-php.css' ],
 		];
-
+		
 		foreach ( $cases as [ $url, $type, $suffix ] ) {
 			$path = Helper::get_local_path( $url, $type );
 
@@ -62,6 +65,10 @@ class SecurityTest extends TestCase {
 			$this->assertStringEndsWith( $suffix, Helper::get_local_url( $url, $type, true ), $url );
 			$this->assertTrue( Helper::is_allowed_extension( basename( $path ) ), $url );
 		}
+		
+		// Different files keep different copies.
+		$this->assertNotSame( Helper::get_local_path( 'https://cdn.example.net/a/app.mjs', 'js' ), Helper::get_local_path( 'https://cdn.example.net/a/app.js', 'js' ) );
+		$this->assertNotSame( Helper::get_local_path( 'https://cdn.example.net/a/app.min', 'js' ), Helper::get_local_path( 'https://cdn.example.net/a/app.js', 'js' ) );
 	}
 
 	/**
@@ -99,17 +106,42 @@ class SecurityTest extends TestCase {
 		        . '<!-- <script src="https://cdn.example.org/comment.js"></script> -->'
 		        . '<script src="https://cdn.example.net/real/widget.js?ver=1"></script>'
 		        . '<link rel="stylesheet" href="https://cdn.example.net/real/style.css">'
-		        . '</head><body><textarea><script src="https://cdn.example.org/textarea.js"></script></textarea></body></html>';
-
+		        . '<link title="a>b" rel="stylesheet" href="https://cdn.example.net/real/quoted-gt.css">'
+		        . '<link rel="preload" as="style" href="https://cdn.example.net/real/async.css" onload="this.rel=\'stylesheet\'">'
+		        . '<link rel="preload" as="font" href="https://cdn.example.org/preloaded-font.woff2">'
+		        . '<script data-x="src=\'https://cdn.example.org/in-value.js\'" data-src="https://cdn.example.net/real/delayed.js"></script>'
+		        . '</head><body>'
+		        . '<div data-label="<script>"></div><link rel="stylesheet" href="https://cdn.example.net/real/after-attribute.css">'
+		        . '<style-wrapper><link rel="stylesheet" href="https://cdn.example.net/real/custom-element.css"></style-wrapper>'
+		        . '<svg><title/><style/></svg><script src="https://cdn.example.net/real/after-svg.js"></script>'
+		        . '<textarea><script src="https://cdn.example.org/textarea.js"></script></textarea>'
+		        . '<title/><script src="https://cdn.example.org/after-html-title.js"></script></title></body></html>';
+		
 		$method = new \ReflectionMethod( OutputProcessor::class, 'get_external_requests' );
 		$method->setAccessible( true );
-
+		
 		$requests = $method->invoke( new OutputProcessor(), $html );
-
-		$this->assertSame( [ 'https://cdn.example.net/real/widget.js?ver=1' ], array_column( $requests['js'] ?? [], 'href' ) );
-		$this->assertSame( [ 'https://cdn.example.net/real/style.css' ], array_column( $requests['css'] ?? [], 'href' ) );
+		
+		$this->assertSame(
+			[
+				'https://cdn.example.net/real/widget.js?ver=1',
+				'https://cdn.example.net/real/delayed.js',
+				'https://cdn.example.net/real/after-svg.js',
+			],
+			array_column( $requests['js'] ?? [], 'href' )
+		);
+		$this->assertSame(
+			[
+				'https://cdn.example.net/real/style.css',
+				'https://cdn.example.net/real/quoted-gt.css',
+				'https://cdn.example.net/real/async.css',
+				'https://cdn.example.net/real/after-attribute.css',
+				'https://cdn.example.net/real/custom-element.css',
+			],
+			array_column( $requests['css'] ?? [], 'href' )
+		);
 	}
-
+	
 	/**
 	 * @covers \GDPRess\Helper::is_google_fonts_request
 	 */
@@ -133,32 +165,110 @@ class SecurityTest extends TestCase {
 	public function test_cleanup_removes_non_allowlisted_files() {
 		$keep   = [ '/js/host/app.js', '/css/host/style.css', '/css/host/font.woff2' ];
 		$remove = [ '/js/host/leftover.php', '/css/host/leftover.phtml', '/js/host/leftover', '/js/host/leftover.php.js', '/css/host/font.php.woff2' ];
-
+		
 		foreach ( array_merge( $keep, $remove ) as $rel ) {
 			wp_mkdir_p( dirname( GDPRESS_CACHE_ABSPATH . $rel ) );
 			file_put_contents( GDPRESS_CACHE_ABSPATH . $rel, 'x' );
 		}
-
+		
 		file_put_contents( GDPRESS_CACHE_ABSPATH . '/.htaccess', "# Site owner's rules\n" );
-
+		
 		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
 		( new Migrate() )->maybe_migrate();
-
+		
 		foreach ( $keep as $rel ) {
 			$this->assertFileExists( GDPRESS_CACHE_ABSPATH . $rel, $rel );
 		}
-
+		
 		foreach ( $remove as $rel ) {
 			$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . $rel, $rel );
 		}
-
+		
 		$this->assertSame( "# Site owner's rules\n", file_get_contents( GDPRESS_CACHE_ABSPATH . '/.htaccess' ) );
 		$this->assertFileExists( GDPRESS_CACHE_ABSPATH . '/index.php' );
+		$this->assertFalse( wp_next_scheduled( Migrate::CLEANUP_HOOK ) );
 	}
-
+	
 	/**
-	 * GDPRess writes its own .htaccess when there is none, and refreshes it when the rules change, but
-	 * writes nothing when the rules are filtered out.
+	 * Existing copies are moved to their new path before the cleanup, so they're still used after the update. A copy
+	 * with an executable extension in its name isn't moved, but removed.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::move_local_copies
+	 */
+	public function test_existing_copies_are_moved_to_their_new_path() {
+		$sdk    = 'https://cdn.example.net/sdk/js?intent=capture';
+		$script = 'https://cdn.example.net/a/script.php';
+		
+		foreach ( [ '/js/cdn.example.net/sdk/js' => 'sdk', '/js/cdn.example.net/a/script.php' => 'script' ] as $rel => $contents ) {
+			wp_mkdir_p( dirname( GDPRESS_CACHE_ABSPATH . $rel ) );
+			file_put_contents( GDPRESS_CACHE_ABSPATH . $rel, $contents );
+		}
+		
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => $sdk, 'name' => 'js' ], [ 'href' => $script, 'name' => 'script.php' ] ] ] );
+		update_option( Settings::GDPRESS_OPTION_DB_VERSION, '1.3.3' );
+		
+		( new Migrate() )->maybe_migrate();
+		
+		$this->assertSame( 'sdk', file_get_contents( Helper::get_local_path( $sdk, 'js' ) ) );
+		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/sdk/js' );
+		$this->assertFileDoesNotExist( Helper::get_local_path( $script, 'js' ) );
+		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/a/script.php' );
+	}
+	
+	/**
+	 * An unreadable directory doesn't stop the cleanup of the rest, and the cleanup is retried later. Symlinks aren't
+	 * followed by the cleanup, nor by the cache flush, which reports what it couldn't delete.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::clean_up_cache_dir
+	 * @covers \GDPRess\Admin\Ajax::do_flush
+	 */
+	public function test_unreadable_directories_and_symlinks() {
+		$locked  = GDPRESS_CACHE_ABSPATH . '/js/locked';
+		$outside = get_temp_dir() . 'gdpress-outside-' . wp_generate_password( 8, false );
+		
+		wp_mkdir_p( $locked );
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js/host' );
+		wp_mkdir_p( $outside );
+		file_put_contents( "$locked/leftover.php", 'x' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/host/leftover.php', 'x' );
+		file_put_contents( "$outside/keep.php", 'x' );
+		symlink( $outside, GDPRESS_CACHE_ABSPATH . '/js/link' );
+		chmod( $locked, 0 );
+		
+		try {
+			if ( is_readable( $locked ) ) {
+				$this->markTestSkipped( 'Running as a user that can read any directory.' );
+			}
+			
+			( new Migrate() )->clean_up_cache_dir();
+			
+			$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/host/leftover.php' );
+			$this->assertNotFalse( wp_next_scheduled( Migrate::CLEANUP_HOOK ), 'An incomplete cleanup must be retried.' );
+			$this->assertFileExists( "$outside/keep.php" );
+			
+			$flush = new \ReflectionMethod( \GDPRess\Admin\Ajax::class, 'do_flush' );
+			$flush->setAccessible( true );
+			
+			try {
+				$flush->invoke( new \GDPRess\Admin\Ajax() );
+				$this->fail( 'The flush must report what it could not delete.' );
+			} catch ( \Exception $e ) {
+				$this->assertStringContainsString( '/js/locked', $e->getMessage() );
+			}
+			
+			$this->assertFileExists( "$outside/keep.php", 'The flush must not follow a symlink.' );
+			$this->assertFalse( is_link( GDPRESS_CACHE_ABSPATH . '/js/link' ) );
+			$this->assertFileExists( GDPRESS_CACHE_ABSPATH . '/.htaccess' );
+		} finally {
+			chmod( $locked, 0755 );
+			@unlink( "$outside/keep.php" );
+			@rmdir( $outside );
+		}
+	}
+	
+	/**
+	 * GDPRess writes its own .htaccess when there is none, and refreshes it when the rules change. Filtering the
+	 * rules out removes its own file, but never one the site owner wrote.
 	 *
 	 * @covers \GDPRess\Helper::protect_cache_dir
 	 */
@@ -173,11 +283,14 @@ class SecurityTest extends TestCase {
 		Helper::protect_cache_dir();
 		$this->assertStringContainsString( 'FilesMatch', file_get_contents( $htaccess ) );
 
-		unlink( $htaccess );
 		add_filter( 'gdpress_cache_dir_htaccess', '__return_empty_string' );
 		Helper::protect_cache_dir();
+		$this->assertFileDoesNotExist( $htaccess, 'Opting out removes the rules GDPRess wrote.' );
+		
+		file_put_contents( $htaccess, "# Site owner's rules\n" );
+		Helper::protect_cache_dir();
 		remove_filter( 'gdpress_cache_dir_htaccess', '__return_empty_string' );
-		$this->assertFileDoesNotExist( $htaccess );
+		$this->assertSame( "# Site owner's rules\n", file_get_contents( $htaccess ) );
 	}
 
 	/**
@@ -187,7 +300,7 @@ class SecurityTest extends TestCase {
 	 * @covers \GDPRess\OutputProcessor::has_valid_scan_token
 	 */
 	public function test_scan_token_is_single_use() {
-		set_transient( OutputProcessor::get_scan_token_transient( self::TOKEN ), 1, 300 );
+		add_option( OutputProcessor::get_scan_token_option( self::TOKEN ), time() + 300, '', false );
 
 		$check = function () {
 			$method = new \ReflectionMethod( OutputProcessor::class, 'has_valid_scan_token' );

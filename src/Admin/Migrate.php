@@ -13,6 +13,8 @@ class Migrate {
 	
 	const DELETE_OLD_FILES_HOOK = 'gdpress_delete_old_files';
 	
+	const CLEANUP_HOOK = 'gdpress_cleanup_cache_dir';
+	
 	/**
 	 * Build class.
 	 *
@@ -21,6 +23,7 @@ class Migrate {
 	public function __construct() {
 		add_action( 'init', [ $this, 'maybe_migrate' ], 1 );
 		add_action( self::DELETE_OLD_FILES_HOOK, [ $this, 'delete_old_files' ] );
+		add_action( self::CLEANUP_HOOK, [ $this, 'clean_up_cache_dir' ] );
 	}
 	
 	/**
@@ -47,63 +50,123 @@ class Migrate {
 		}
 
 		if ( version_compare( $db_version, '1.3.4', '<' ) ) {
-			$this->cleanup_cache_dir();
-			Helper::protect_cache_dir();
+			$this->move_local_copies();
+			$this->clean_up_cache_dir();
 		}
 
 		update_option( Settings::GDPRESS_OPTION_DB_VERSION, GDPRESS_DB_VERSION );
 	}
 
 	/**
-	 * Remove every file in the cache directory whose extension isn't allowlisted. Earlier versions
-	 * could keep an external file's own extension, so a copy under an unexpected extension may be
-	 * left over on existing installs; this deletes it. Empty directories are pruned afterwards.
+	 * Local copies are now stored with the extension of their type (e.g. sdk/js became sdk/js.js). Move existing
+	 * copies to their new path, so they're still used: the cleanup would remove them, and the external URL would be
+	 * loaded again until an administrator visits the page that uses it.
+	 *
+	 * Copies with an executable extension in their name (e.g. script.php) aren't moved. The cleanup removes them,
+	 * and they're downloaded again on the next scan.
 	 *
 	 * @since v1.3.4
 	 *
 	 * @return void
 	 */
-	private function cleanup_cache_dir() {
-		if ( ! is_dir( GDPRESS_CACHE_ABSPATH ) ) {
+	private function move_local_copies() {
+		$requests = maybe_unserialize( Helper::requests( true ) );
+		
+		if ( ! is_array( $requests ) ) {
 			return;
 		}
 		
-		$root = wp_normalize_path( GDPRESS_CACHE_ABSPATH );
-		
-		// Local copies are always stored in a subdirectory (type and host), so these can't be one.
-		$keep = [ "$root/.htaccess", "$root/index.php" ];
-		
-		try {
-			$files = new \RecursiveIteratorIterator(
-				new \RecursiveDirectoryIterator( GDPRESS_CACHE_ABSPATH, \FilesystemIterator::SKIP_DOTS ),
-				\RecursiveIteratorIterator::CHILD_FIRST
-			);
-			
-			foreach ( $files as $file ) {
-				$path = $file->getPathname();
-				
-				if ( $file->isLink() || in_array( wp_normalize_path( $path ), $keep, true ) ) {
+		foreach ( $requests as $type => $type_requests ) {
+			foreach ( (array) $type_requests as $request ) {
+				if ( empty( $request['href'] ) || Helper::is_google_fonts_request( $request['href'] ) ) {
 					continue;
 				}
 				
-				if ( $file->isDir() ) {
-					if ( ! array_diff( (array) scandir( $path ), [ '.', '..' ] ) ) {
-						@rmdir( $path );
-					}
-					
+				$old = Helper::get_local_path( $request['href'], $type, false );
+				$new = Helper::get_local_path( $request['href'], $type );
+				
+				if ( ! $old || ! $new || $old === $new || ! is_file( $old ) || is_link( $old ) || file_exists( $new ) ) {
 					continue;
 				}
 				
-				if ( ! Helper::is_allowed_extension( $file->getFilename() ) ) {
-					wp_delete_file( $path );
+				if ( preg_match( '/\.(?:' . Helper::EXECUTABLE_EXTENSIONS . ')(?:\.|$)/i', basename( $old ) ) ) {
+					continue;
 				}
+				
+				wp_mkdir_p( dirname( $new ) );
+				@rename( $old, $new );
 			}
-		} catch ( \Exception $e ) {
-			// An unreadable directory mustn't break the site. The next cache flush empties it anyway.
-			return;
 		}
 	}
-
+	
+	/**
+	 * Remove every file in the cache directory whose extension isn't allowlisted, and (re)write its protection
+	 * files. Earlier versions could keep an external file's own extension, so a copy under an unexpected extension
+	 * may be left over on existing installs.
+	 *
+	 * If part of the directory couldn't be cleaned up (e.g. it isn't readable), the rest still is, and it's retried
+	 * daily until it succeeds.
+	 *
+	 * @since v1.3.4
+	 *
+	 * @action gdpress_cleanup_cache_dir
+	 *
+	 * @return void
+	 */
+	public function clean_up_cache_dir() {
+		$root     = wp_normalize_path( GDPRESS_CACHE_ABSPATH );
+		$complete = ! is_dir( $root ) || $this->clean_up_dir( $root, [ "$root/.htaccess", "$root/index.php" ] );
+		
+		Helper::protect_cache_dir();
+		
+		if ( ! $complete && ! wp_next_scheduled( self::CLEANUP_HOOK ) ) {
+			wp_schedule_single_event( time() + DAY_IN_SECONDS, self::CLEANUP_HOOK );
+		}
+	}
+	
+	/**
+	 * Remove the non-allowlisted files in $dir and its subdirectories, and the directories this leaves empty.
+	 * Symlinks are skipped, not followed.
+	 *
+	 * @param string   $dir
+	 * @param string[] $keep Paths to leave in place.
+	 *
+	 * @return bool False if something couldn't be read or deleted.
+	 */
+	private function clean_up_dir( $dir, $keep = [] ) {
+		$entries = @scandir( $dir );
+		
+		if ( $entries === false ) {
+			return false;
+		}
+		
+		$complete = true;
+		
+		foreach ( array_diff( $entries, [ '.', '..' ] ) as $entry ) {
+			$path = "$dir/$entry";
+			
+			if ( is_link( $path ) || in_array( $path, $keep, true ) ) {
+				continue;
+			}
+			
+			if ( is_dir( $path ) ) {
+				$complete = $this->clean_up_dir( $path ) && $complete;
+				
+				if ( [ '.', '..' ] === array_values( (array) @scandir( $path ) ) ) {
+					@rmdir( $path );
+				}
+				
+				continue;
+			}
+			
+			if ( ! Helper::is_allowed_extension( $entry ) && ! @unlink( $path ) ) {
+				$complete = false;
+			}
+		}
+		
+		return $complete;
+	}
+	
 	/**
 	 * Previous versions would store this site's own files if the URL's scheme differed.
 	 *

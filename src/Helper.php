@@ -132,9 +132,10 @@ class Helper {
 
 	/**
 	 * Force the extension of a local copy to match its type, so the saved file is always a
-	 * stylesheet or script and never, e.g., a .php file derived from an external URL. Executable
-	 * extensions elsewhere in the name are neutralized too (file.php.png becomes file-php.js),
-	 * because some servers map handlers by any extension in a filename.
+	 * stylesheet or script and never, e.g., a .php file derived from an external URL. The extension
+	 * is added, not swapped, so different files keep different copies (app.mjs becomes app.mjs.js,
+	 * next to app.js). Executable extensions in the name are neutralized (file.php becomes
+	 * file-php.js), because some servers map handlers by any extension in a filename.
 	 *
 	 * Callers that resolve a directory (the @font-face sources of a stylesheet) pass $force = false
 	 * to get_local_path() and get_local_url() instead, because the last segment is a directory there.
@@ -157,10 +158,8 @@ class Helper {
 			return $rel_path;
 		}
 
-		$dot = strrpos( $segment, '.' );
-
-		if ( $dot !== false ) {
-			$segment = substr( $segment, 0, $dot );
+		if ( strtolower( pathinfo( $segment, PATHINFO_EXTENSION ) ) === $type ) {
+			$segment = substr( $segment, 0, - strlen( $type ) - 1 );
 		}
 
 		$segment = preg_replace( '/\.(?=(?:' . self::EXECUTABLE_EXTENSIONS . ')(?:\.|$))/i', '-', $segment );
@@ -207,7 +206,8 @@ class Helper {
 	 *
 	 * The rules only use directives most hosts allow in .htaccess (no Options, which causes a 500 error
 	 * for every file in the directory when AllowOverride doesn't permit it). Hosts that still can't use
-	 * them can return an empty string from the gdpress_cache_dir_htaccess filter.
+	 * them can return an empty string from the gdpress_cache_dir_htaccess filter, which also removes a
+	 * .htaccess GDPRess wrote earlier.
 	 *
 	 * @return void
 	 */
@@ -227,8 +227,14 @@ class Helper {
 		);
 		$current  = is_file( $htaccess ) ? (string) file_get_contents( $htaccess ) : '';
 
-		// Only (re)write a missing file or one GDPRess wrote itself, so a site owner's own rules stay.
-		if ( $rules !== '' && $current !== $rules && ( $current === '' || str_starts_with( $current, '# GDPRess' ) ) ) {
+		// Only touch a missing file or one GDPRess wrote itself, so a site owner's own rules stay.
+		if ( $current !== '' && ! str_starts_with( $current, '# GDPRess' ) ) {
+			$rules = $current;
+		}
+
+		if ( $rules === '' && $current !== '' ) {
+			wp_delete_file( $htaccess );
+		} elseif ( $rules !== $current ) {
 			file_put_contents( $htaccess, $rules );
 		}
 
