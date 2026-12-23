@@ -265,8 +265,9 @@ class Migrate {
 		}
 		
 		foreach ( $requests as $type => $type_requests ) {
-			$files = [];
-			$owned = $this->get_paths_by_request( $type, $type_requests );
+			$files   = [];
+			$skipped = [];
+			$owned   = $this->get_paths_by_request( $type, $type_requests );
 			
 			foreach ( $type_requests as $request ) {
 				$is_google_fonts = Helper::is_google_fonts_request( $request['href'] );
@@ -287,15 +288,16 @@ class Migrate {
 				 * and copying it would serve the other resource's contents under this URL.
 				 */
 				if ( array_diff( $owned[ $old ] ?? [], [ $id ] ) || array_diff( $owned[ $new ] ?? [], [ $id ] ) ) {
-					continue;
+					$skipped[ $old ] = true;
 				}
 				
+				// Collected also when skipped, so it still counts for the check below.
 				$files[ $old ][ $new ] = $request['href'];
 			}
 			
 			foreach ( $files as $old => $new_files ) {
 				// If the copy was shared by multiple hosts, we don't know which one it belongs to.
-				if ( count( $new_files ) > 1 || ! is_file( $old ) ) {
+				if ( count( $new_files ) > 1 || isset( $skipped[ $old ] ) || ! is_file( $old ) ) {
 					continue;
 				}
 				

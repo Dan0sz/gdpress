@@ -277,6 +277,32 @@ class SecurityTest extends TestCase {
 	}
 	
 	/**
+	 * An old copy that more than one request maps to isn't copied to any of them, also when one of those requests is
+	 * skipped because the path belongs to another request's copy.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::copy_local_files
+	 */
+	public function test_shared_old_copy_isnt_copied_to_an_unrelated_host() {
+		// Both are stored at js/a.example.net/x-.js, so each one's destination belongs to the other: both are skipped.
+		$at   = 'https://a.example.net/x@.js';
+		$dash = 'https://a.example.net/x-.js';
+		// Not skipped, but its old path js/x-.js is shared with the two above, so it's unknown whose copy that is.
+		$other = 'https://b.example.net/x-.js';
+		
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/x-.js', 'shared' );
+		update_option(
+			Settings::GDPRESS_MANAGE_SETTING_REQUESTS,
+			[ 'js' => [ [ 'href' => $at, 'name' => 'x@.js' ], [ 'href' => $dash, 'name' => 'x-.js' ], [ 'href' => $other, 'name' => 'x-.js' ] ] ]
+		);
+		
+		( new Migrate() )->retry_clean_up();
+		
+		$this->assertFileDoesNotExist( Helper::get_local_path( $other, 'js' ), 'A shared old copy must not be copied to one of its hosts.' );
+		$this->assertFileDoesNotExist( Helper::get_local_path( $dash, 'js' ) );
+	}
+	
+	/**
 	 * The update moves an old copy to its new path, also when another file has a name that looks like that path.
 	 *
 	 * @covers \GDPRess\Admin\Migrate::move_local_copies
