@@ -16,48 +16,60 @@ class Helper {
 	 * @param string $url
 	 * @param string $type
 	 * @param bool   $bypass We can force returning the URL (even when the file doesn't exist) by setting this to true.
+	 * @param bool   $force  Force the extension to match $type. Disabled for the directory of a
+	 *                       stylesheet's @font-face sources, which must keep their own name.
 	 *
 	 * @return string
 	 */
-	public static function get_local_url( $url, $type, $bypass = false ) {
-		$local_path = self::get_local_path( $url, $type );
-		
+	public static function get_local_url( $url, $type, $bypass = false, $force = true ) {
+		$local_path = self::get_local_path( $url, $type, $force );
+
 		if ( ! $local_path ) {
 			return '';
 		}
-		
+
 		if ( ! file_exists( $local_path ) && ! $bypass ) {
 			return '';
 		}
-		
+
 		$rel_path = self::get_relative_path( $url );
-		
+
+		if ( $force ) {
+			$rel_path = self::force_extension( $rel_path, $type );
+		}
+
 		if ( ! $rel_path ) {
 			return '';
 		}
-		
+
 		return content_url( GDPRESS_CACHE_DIR . "/$type$rel_path" );
 	}
-	
+
 	/**
 	 * Generate a local path from $url.
 	 *
 	 * @param string $url
 	 * @param string $type
+	 * @param bool   $force Force the extension to match $type. Disabled for the directory of a
+	 *                      stylesheet's @font-face sources, which must keep their own name.
 	 *
 	 * @return string
 	 */
-	public static function get_local_path( $url, $type ) {
+	public static function get_local_path( $url, $type, $force = true ) {
 		if ( ! isset( $url ) ) {
 			return '';
 		}
-		
+
 		$rel_path = self::get_relative_path( $url );
-		
+
+		if ( $force ) {
+			$rel_path = self::force_extension( $rel_path, $type );
+		}
+
 		if ( ! $rel_path ) {
 			return '';
 		}
-		
+
 		$full_path = wp_normalize_path( GDPRESS_CACHE_ABSPATH . "/$type$rel_path" );
 		
 		/**
@@ -108,10 +120,103 @@ class Helper {
 		}
 		
 		$port = isset( $parts['port'] ) ? ':' . $parts['port'] : '';
-		
+
 		return self::sanitize_relative_path( '/' . strtolower( $parts['host'] ) . $port . $parts['path'] );
 	}
-	
+
+	/**
+	 * Force the extension of a local copy to match its type, so the saved file is always a
+	 * stylesheet or script and never, e.g., a .php file derived from an external URL.
+	 *
+	 * Only the resource's own filename gets an extension; directory lookups (a path ending in a
+	 * slash, as used to resolve @font-face sources) are returned unchanged.
+	 *
+	 * @param string $rel_path Path relative to the cache directory, starting with a slash.
+	 * @param string $type     'css' or 'js'.
+	 *
+	 * @return string
+	 */
+	private static function force_extension( $rel_path, $type ) {
+		if ( ! $rel_path || ( $type !== 'css' && $type !== 'js' ) ) {
+			return $rel_path;
+		}
+
+		$slash   = strrpos( $rel_path, '/' );
+		$dir     = substr( $rel_path, 0, $slash + 1 );
+		$segment = substr( $rel_path, $slash + 1 );
+
+		// Directory lookup (trailing slash), so there's no filename to force.
+		if ( $segment === '' ) {
+			return $rel_path;
+		}
+
+		$dot = strrpos( $segment, '.' );
+
+		if ( $dot !== false ) {
+			$segment = substr( $segment, 0, $dot );
+		}
+
+		return $dir . $segment . '.' . $type;
+	}
+
+	/**
+	 * The file extensions GDPRess is allowed to store locally: stylesheets, scripts and web fonts.
+	 * Everything else (e.g. an executable extension) is rejected.
+	 *
+	 * @return string[]
+	 */
+	public static function allowed_extensions() {
+		return apply_filters(
+			'gdpress_allowed_extensions',
+			[ 'css', 'js', 'woff2', 'woff', 'ttf', 'otf', 'eot' ]
+		);
+	}
+
+	/**
+	 * Whether $filename ends in an extension GDPRess is allowed to store locally.
+	 *
+	 * @param string $filename
+	 *
+	 * @return bool
+	 */
+	public static function is_allowed_extension( $filename ) {
+		$ext = strtolower( pathinfo( (string) $filename, PATHINFO_EXTENSION ) );
+
+		return $ext !== '' && in_array( $ext, self::allowed_extensions(), true );
+	}
+
+	/**
+	 * Defence in depth: drop a .htaccess and index.php into the cache directory so that, on Apache,
+	 * no file there can be executed as PHP and the directory can't be listed. This doesn't replace
+	 * the extension allowlist; it's a second line if a file ever lands there anyway.
+	 *
+	 * @return void
+	 */
+	public static function protect_cache_dir() {
+		if ( ! is_dir( GDPRESS_CACHE_ABSPATH ) ) {
+			wp_mkdir_p( GDPRESS_CACHE_ABSPATH );
+		}
+
+		$htaccess = GDPRESS_CACHE_ABSPATH . '/.htaccess';
+
+		if ( ! is_file( $htaccess ) ) {
+			$rules = "# GDPRess stores only static assets here. Block script execution and listings.\n"
+			         . "Options -Indexes\n"
+			         . "<FilesMatch \"(?i)\\.(php[0-9]?|phtml|phps|phar)$\">\n"
+			         . "\t<IfModule mod_authz_core.c>\n\t\tRequire all denied\n\t</IfModule>\n"
+			         . "\t<IfModule !mod_authz_core.c>\n\t\tOrder allow,deny\n\t\tDeny from all\n\t</IfModule>\n"
+			         . "</FilesMatch>\n";
+
+			file_put_contents( $htaccess, $rules );
+		}
+
+		$index = GDPRESS_CACHE_ABSPATH . '/index.php';
+
+		if ( ! is_file( $index ) ) {
+			file_put_contents( $index, "<?php\n// Silence is golden.\n" );
+		}
+	}
+
 	/**
 	 * Sanitizes and normalizes a relative path.
 	 *

@@ -12,7 +12,19 @@ namespace GDPRess;
 use GDPRess\Admin\Settings;
 
 class OutputProcessor {
-	
+
+	/**
+	 * Transient that holds the one-time token for an admin-initiated scan, and the query arg that
+	 * carries it on the loopback request.
+	 */
+	const SCAN_TOKEN_TRANSIENT = 'gdpress_scan_token';
+	const SCAN_TOKEN_ARG       = 'gdpress_scan_token';
+
+	/**
+	 * @var bool|null Whether this request may download new files. Resolved once, lazily.
+	 */
+	private $downloads_allowed = null;
+
 	/**
 	 * @var array $page_builders Array of keys set by page builders when they're displaying their previews.
 	 */
@@ -130,12 +142,16 @@ class OutputProcessor {
 	 * @return array
 	 */
 	private function get_external_requests( $html ) {
-		preg_match_all( '/<link.*?stylesheet.*?[\/]?>/', $html, $stylesheets );
-		
+		// Match <link> opening tags that declare rel="stylesheet". A <link> has no element body,
+		// so the href is always an attribute of the tag itself.
+		preg_match_all( '/<link\b[^>]*?\bstylesheet\b[^>]*>/i', $html, $stylesheets );
+
 		$stylesheets = $this->parse_stylesheets( $stylesheets[0] ?? [] );
-		
-		preg_match_all( '/<script.*?src.*?<\/script>/', $html, $scripts );
-		
+
+		// Match <script> opening tags that carry a src attribute. Inline scripts (e.g. JSON-LD) have
+		// no src in their opening tag, so their body is never mistaken for an external script URL.
+		preg_match_all( '/<script\b[^>]*?\bsrc\s*=\s*[\'"][^\'"]+[\'"][^>]*>/i', $html, $scripts );
+
 		$scripts = $this->parse_scripts( $scripts[0] ?? [] );
 		
 		$external_reqs = [];
@@ -378,11 +394,17 @@ class OutputProcessor {
 				}
 				
 				/**
-				 * If it doesn't exist, download it.
+				 * If it doesn't exist, download it. Only an administrator, or the admin-initiated
+				 * scan carrying a one-time token, may trigger a download: an anonymous page view
+				 * (even with `?gdpress`) only rewrites to copies that already exist locally.
 				 */
 				if ( ! is_file( $local_dir ) ) {
+					if ( ! $this->downloads_allowed() ) {
+						continue;
+					}
+
 					$local_url = $download->download_file( $request['name'], $type, $request['href'] );
-					
+
 					// Download failed, so leave the external URL in place.
 					if ( ! $local_url ) {
 						continue;
@@ -410,8 +432,46 @@ class OutputProcessor {
 		if ( Helper::is_google_fonts_request( $url ) ) {
 			return '';
 		}
-		
+
 		return strstr( $url, '?' ) ?: '';
+	}
+
+	/**
+	 * Whether this request may download new local copies. True for a logged-in administrator, or for
+	 * the loopback request of an admin-initiated scan, which carries a one-time token. Resolved once.
+	 *
+	 * @return bool
+	 */
+	private function downloads_allowed() {
+		if ( $this->downloads_allowed === null ) {
+			$this->downloads_allowed = current_user_can( 'manage_options' ) || $this->has_valid_scan_token();
+		}
+
+		return $this->downloads_allowed;
+	}
+
+	/**
+	 * Validate the one-time scan token set by Admin\Ajax::fetch(). The token is consumed on the first
+	 * valid check, so a leaked URL can't keep triggering downloads.
+	 *
+	 * @return bool
+	 */
+	private function has_valid_scan_token() {
+		$provided = isset( $_GET[ self::SCAN_TOKEN_ARG ] ) ? sanitize_text_field( wp_unslash( $_GET[ self::SCAN_TOKEN_ARG ] ) ) : '';
+
+		if ( $provided === '' ) {
+			return false;
+		}
+
+		$stored = get_transient( self::SCAN_TOKEN_TRANSIENT );
+
+		if ( ! is_string( $stored ) || $stored === '' || ! hash_equals( $stored, $provided ) ) {
+			return false;
+		}
+
+		delete_transient( self::SCAN_TOKEN_TRANSIENT );
+
+		return true;
 	}
 	
 	/**

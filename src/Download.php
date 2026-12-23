@@ -163,8 +163,14 @@ class Download {
 				
 				[ $cleaned_url ] = explode( '?', $url );
 				$filename = basename( $cleaned_url );
-				$dir      = str_replace( $filename, '', $cleaned_url );
-				$path     = Helper::get_local_path( $dir, 'css' );
+
+				// Only genuine web-font files may be written to disk, never a file with another extension.
+				if ( ! Helper::is_allowed_extension( $filename ) ) {
+					continue;
+				}
+
+				$dir  = str_replace( $filename, '', $cleaned_url );
+				$path = Helper::get_local_path( $dir, 'css', false );
 				
 				if ( ! $path ) {
 					Notice::set_notice( sprintf( __( 'Ouch! GDPRess encountered an error while determining the local path for <code>%s</code>.', 'gdpr-press' ), $url ), 'error', 'gdpress-settings-manage', 'gdpress-path-error' );
@@ -304,7 +310,7 @@ class Download {
 	 * @return array|string|string[]
 	 */
 	private function replace_abs_urls( $contents, $url ) {
-		$local_url = Helper::get_local_url( $url, 'css', true );
+		$local_url = Helper::get_local_url( $url, 'css', true, false );
 		
 		if ( ! $local_url ) {
 			return $contents;

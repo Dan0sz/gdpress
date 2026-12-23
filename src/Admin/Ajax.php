@@ -7,6 +7,9 @@
 
 namespace GDPRess\Admin;
 
+use GDPRess\Helper;
+use GDPRess\OutputProcessor;
+
 class Ajax {
 	
 	/**
@@ -41,15 +44,27 @@ class Ajax {
 		}
 		
 		$this->do_flush();
-		
+
 		/**
 		 * Trigger a request to the frontend, so the 'template_redirect' action is initiated.
 		 *
-		 * We're adding the gdpress parameter to ensure proper execution.
+		 * The loopback request is anonymous, so we pass a one-time token that authorizes it to
+		 * download new copies. Without it, a frontend request only rewrites to existing files.
 		 *
 		 * @see OutputProcessor::init()
+		 * @see OutputProcessor::has_valid_scan_token()
 		 */
-		$site_url = get_home_url() . '?gdpress';
+		$token = wp_generate_password( 32, false );
+
+		set_transient( OutputProcessor::SCAN_TOKEN_TRANSIENT, $token, 5 * MINUTE_IN_SECONDS );
+
+		$site_url = add_query_arg(
+			[
+				'gdpress'                     => '',
+				OutputProcessor::SCAN_TOKEN_ARG => $token,
+			],
+			get_home_url()
+		);
 		$response = wp_remote_get( $site_url, [ 'timeout' => 60 ] );
 		
 		if ( is_wp_error( $response ) ) {
@@ -82,6 +97,9 @@ class Ajax {
 		foreach ( $db_cleanup as $option ) {
 			delete_option( $option );
 		}
+
+		// Keep the directory's execution/listing protection in place after it's been emptied.
+		Helper::protect_cache_dir();
 	}
 	
 	/**

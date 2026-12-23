@@ -45,10 +45,55 @@ class Migrate {
 			delete_option( 'gdpress_local_urls' ); // Not used anymore.
 			$this->schedule_delete_old_files();
 		}
-		
+
+		if ( version_compare( $db_version, '1.3.4', '<' ) ) {
+			$this->cleanup_cache_dir();
+			Helper::protect_cache_dir();
+		}
+
 		update_option( Settings::GDPRESS_OPTION_DB_VERSION, GDPRESS_DB_VERSION );
 	}
-	
+
+	/**
+	 * Remove every file in the cache directory whose extension isn't allowlisted. Earlier versions
+	 * could keep an external file's own extension, so a copy under an unexpected extension may be
+	 * left over on existing installs; this deletes it. Empty directories are pruned afterwards.
+	 *
+	 * @since v1.3.4
+	 *
+	 * @return void
+	 */
+	private function cleanup_cache_dir() {
+		if ( ! is_dir( GDPRESS_CACHE_ABSPATH ) ) {
+			return;
+		}
+
+		$files = new \RecursiveIteratorIterator(
+			new \RecursiveDirectoryIterator( GDPRESS_CACHE_ABSPATH, \FilesystemIterator::SKIP_DOTS ),
+			\RecursiveIteratorIterator::CHILD_FIRST
+		);
+
+		foreach ( $files as $file ) {
+			$path = $file->getPathname();
+
+			if ( $file->isLink() ) {
+				continue;
+			}
+
+			if ( $file->isDir() ) {
+				if ( ! array_diff( (array) scandir( $path ), [ '.', '..' ] ) ) {
+					@rmdir( $path );
+				}
+
+				continue;
+			}
+
+			if ( ! Helper::is_allowed_extension( $file->getFilename() ) ) {
+				wp_delete_file( $path );
+			}
+		}
+	}
+
 	/**
 	 * Previous versions would store this site's own files if the URL's scheme differed.
 	 *
