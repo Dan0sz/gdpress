@@ -11,6 +11,7 @@ namespace GDPRess\Tests\Integration;
 
 use GDPRess\Admin\Migrate;
 use GDPRess\Admin\Settings;
+use GDPRess\Download;
 use GDPRess\Helper;
 use GDPRess\OutputProcessor;
 use GDPRess\Tests\TestCase;
@@ -113,6 +114,52 @@ class SecurityTest extends TestCase {
 		foreach ( $names as $name ) {
 			$this->assertSame( "contents of $name", file_get_contents( Helper::get_local_path( "https://cdn.example.net/a/$name", 'js' ) ), $name );
 		}
+	}
+
+	/**
+	 * @covers \GDPRess\Download::download_file
+	 */
+	public function test_stylesheet_keeps_its_font_directory_and_skips_unsupported_sources() {
+		$stylesheet = 'https://cdn.example.net/styles/theme.css';
+		$absolute   = 'https://fonts.example.net/web/regular.woff2';
+		$relative   = 'fonts/bold.woff?v=2';
+		$skipped    = 'https://fonts.example.org/readme.txt';
+		$css        = "@font-face { font-family: Example; src: url('$absolute'), url('$relative'), url('$skipped'); }";
+		$responses  = [
+			$stylesheet                                       => $css,
+			$absolute                                         => 'regular font fixture',
+			'https://cdn.example.net/styles/fonts/bold.woff?v=2' => 'bold font fixture',
+		];
+		$requests   = [];
+		$fake       = static function ( $pre, $args, $url ) use ( $responses, &$requests ) {
+			$requests[] = $url;
+
+			if ( ! isset( $responses[ $url ] ) ) {
+				return new \WP_Error( 'unexpected_request', 'No HTTP fixture for this URL.' );
+			}
+
+			file_put_contents( $args['filename'], $responses[ $url ] );
+
+			return [ 'headers' => [], 'body' => '', 'response' => [ 'code' => 200, 'message' => 'OK' ], 'cookies' => [], 'filename' => $args['filename'] ];
+		};
+
+		add_filter( 'pre_http_request', $fake, 10, 3 );
+		try {
+			$local_url = ( new Download() )->download_file( 'theme.css', 'css', $stylesheet );
+		} finally {
+			remove_filter( 'pre_http_request', $fake );
+		}
+
+		$cache_root  = GDPRESS_CACHE_ABSPATH . '/css';
+		$local_font  = content_url( GDPRESS_CACHE_DIR . '/css/fonts.example.net/web/regular.woff2' );
+		$local_sheet = "$cache_root/cdn.example.net/styles/theme.css";
+
+		$this->assertSame( array_keys( $responses ), $requests );
+		$this->assertSame( content_url( GDPRESS_CACHE_DIR . '/css/cdn.example.net/styles/theme.css' ), $local_url );
+		$this->assertStringEqualsFile( $local_sheet, str_replace( $absolute, $local_font, $css ) );
+		$this->assertStringEqualsFile( "$cache_root/fonts.example.net/web/regular.woff2", $responses[ $absolute ] );
+		$this->assertStringEqualsFile( "$cache_root/cdn.example.net/styles/fonts/bold.woff", 'bold font fixture' );
+		$this->assertFileDoesNotExist( "$cache_root/fonts.example.org/readme.txt" );
 	}
 	
 	/**
