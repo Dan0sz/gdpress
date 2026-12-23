@@ -11,6 +11,11 @@ use GDPRess\Admin\Notice;
 
 class Download {
 	
+	/**
+	 * Matches a url() in a stylesheet. The URL, without quotes or surrounding whitespace, is in the "url" group.
+	 */
+	const CSS_URL_PATTERN = '/url\(\s*([\'"]?)(?P<url>.+?)\1\s*\)/i';
+	
 	const WOFF2_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:97.0) Gecko/20100101 Firefox/97.0';
 	
 	/**
@@ -140,31 +145,44 @@ class Download {
 		 */
 		$font_faces = $font_faces[0];
 		
+		// Local URLs of downloaded fonts with an absolute URL, keyed by their URL in the stylesheet.
+		$local_urls = [];
+		
 		/**
 		 * Parse each @font-face statement for src url's.
 		 */
 		foreach ( $font_faces as $font_face ) {
-			preg_match_all( '/url\([\'"]?(?P<urls>.+?)[\'"]?\)/', $font_face, $urls );
-			
-			$urls = $urls['urls'] ?? [];
+			preg_match_all( self::CSS_URL_PATTERN, $font_face, $urls );
 			
 			/**
 			 * Download each file (defined as @font-face src) to the appropriate dir.
 			 */
-			foreach ( $urls as $url ) {
-				$orig_url = $url;
+			foreach ( array_unique( $urls['url'] ?? [] ) as $orig_url ) {
+				if ( isset( $local_urls[ $orig_url ] ) || preg_match( '/^data:/i', $orig_url ) ) {
+					continue;
+				}
+				
+				$url = $orig_url;
 				
 				// Normalize protocol-relative URLs.
 				if ( str_starts_with( $url, '//' ) ) {
 					$url = 'https:' . $url;
 				}
 				
-				// Save a copy of $is_rel_url for later down the road.
-				if ( $is_rel_url = $this->is_rel_url( $url ) ) {
+				$is_rel_url = $this->is_rel_url( $url );
+				
+				if ( $is_rel_url ) {
 					$url = $this->get_abs_url( $url, $ext_url );
 				}
 				
-				[ $cleaned_url ] = explode( '?', $url );
+				// Strip the fragment for the download, and the query string for the file name.
+				$url         = preg_replace( '/#.*$/', '', $url );
+				$cleaned_url = preg_replace( '/\?.*$/', '', $url );
+				
+				if ( str_ends_with( $cleaned_url, '/' ) ) {
+					continue;
+				}
+				
 				$filename = basename( $cleaned_url );
 
 				// Only genuine web-font files may be written to disk, never a file with another extension.
@@ -172,7 +190,7 @@ class Download {
 					continue;
 				}
 
-				$dir  = str_replace( $filename, '', $cleaned_url );
+				$dir  = substr( $cleaned_url, 0, strlen( $cleaned_url ) - strlen( $filename ) );
 				$path = Helper::get_local_path( $dir, 'css', false );
 				
 				if ( ! $path ) {
@@ -181,42 +199,51 @@ class Download {
 					continue;
 				}
 				
-				$tmp = $this->download_to_tmp( $path, $url );
+				$font_file = trailingslashit( $path ) . $filename;
 				
-				if ( ! $tmp ) {
-					continue;
-				}
-				
-				/**
-				 * If absolute URLs are used for this @font-face statement, rewrite
-				 * $contents to use local cache dir.
-				 */
-				if ( ! $is_rel_url ) {
-					// Use original URL (and protocol-relative variant) for matching.
-					$contents = $this->replace_abs_urls( $contents, str_replace( $filename, '', $orig_url ) );
+				if ( ! is_file( $font_file ) ) {
+					$tmp = $this->download_to_tmp( $path, $url );
 					
-					// Also match protocol-normalized variant if it differs from the original.
-					if ( str_starts_with( $orig_url, 'https:' ) || str_starts_with( $orig_url, 'http:' ) ) {
-						$protocol_relative = preg_replace( '/^https?:/', '', $orig_url );
-						$contents          = $this->replace_abs_urls( $contents, str_replace( $filename, '', $protocol_relative ) );
-					} elseif ( str_starts_with( $orig_url, '//' ) ) {
-						$protocol_absolute = 'https:' . $orig_url;
-						$contents          = $this->replace_abs_urls( $contents, str_replace( $filename, '', $protocol_absolute ) );
+					if ( ! $tmp ) {
+						continue;
+					}
+					
+					$copied = copy( $tmp, $font_file );
+					
+					@unlink( $tmp );
+					
+					if ( ! $copied ) {
+						Notice::set_notice( sprintf( __( 'Ouch! GDPRess failed to copy font file <code>%s</code>.', 'gdpr-press' ), esc_html( $filename ) ), 'error', 'gdpress-settings-manage', 'gdpress-copy-error' );
+						
+						continue;
 					}
 				}
 				
-				/**
-				 * Copy font file.
-				 */
-				if ( ! copy( $tmp, trailingslashit( $path ) . $filename ) ) {
-					Notice::set_notice( sprintf( __( 'Ouch! GDPRess failed to copy font file <code>%s</code>.', 'gdpr-press' ), esc_html( $filename ) ), 'error', 'gdpress-settings-manage', 'gdpress-copy-error' );
+				if ( ! $is_rel_url ) {
+					$local_urls[ $orig_url ] = trailingslashit( Helper::get_local_url( $dir, 'css', true, false ) ) . $filename . $this->get_query_and_fragment( $orig_url );
 				}
-				
-				@unlink( $tmp );
 			}
 		}
 		
+		// Rewrite the URLs of downloaded fonts only.
+		$contents = preg_replace_callback(
+			self::CSS_URL_PATTERN,
+			fn( $match ) => isset( $local_urls[ $match['url'] ] ) ? str_replace( $match['url'], $local_urls[ $match['url'] ], $match[0] ) : $match[0],
+			$contents
+		);
+		
 		return file_put_contents( $file, $contents );
+	}
+	
+	/**
+	 * Get the query string and fragment of $url, including the leading ? or #.
+	 *
+	 * @param string $url
+	 *
+	 * @return string
+	 */
+	private function get_query_and_fragment( $url ) {
+		return preg_match( '/[?#].*$/', $url, $match ) ? $match[0] : '';
 	}
 	
 	/**
@@ -302,23 +329,5 @@ class Download {
 		$path = ltrim( $path, './' );
 		
 		return $url_to_insert . '/' . $path;
-	}
-	
-	/**
-	 * Parse $file contents for occurrences of host.
-	 *
-	 * @param string $contents
-	 * @param string $url
-	 *
-	 * @return array|string|string[]
-	 */
-	private function replace_abs_urls( $contents, $url ) {
-		$local_url = Helper::get_local_url( $url, 'css', true, false );
-		
-		if ( ! $local_url ) {
-			return $contents;
-		}
-		
-		return str_replace( $url, trailingslashit( $local_url ), $contents );
 	}
 }
