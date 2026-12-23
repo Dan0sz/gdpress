@@ -163,6 +163,33 @@ class SecurityTest extends TestCase {
 	}
 	
 	/**
+	 * An install older than 1.3.2 stored copies without their host. Updating from there copies them to their new
+	 * path, also when that path has a forced extension, before the cleanup removes the old copy.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::copy_local_files
+	 */
+	public function test_copies_from_before_1_3_2_are_kept() {
+		$sdk    = 'https://cdn.example.net/sdk/js';
+		$script = 'https://cdn.example.net/a/script.php';
+		
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js/sdk' );
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js/a' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/sdk/js', 'sdk' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/a/script.php', 'script' );
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => $sdk, 'name' => 'js' ], [ 'href' => $script, 'name' => 'script.php' ] ] ] );
+		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
+		
+		( new Migrate() )->maybe_migrate();
+		
+		$this->assertSame( 'sdk', file_get_contents( Helper::get_local_path( $sdk, 'js' ) ) );
+		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/sdk/js' );
+		$this->assertFileDoesNotExist( Helper::get_local_path( $script, 'js' ) );
+		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/a/script.php' );
+		
+		wp_clear_scheduled_hook( Migrate::DELETE_OLD_FILES_HOOK, [ (int) filectime( GDPRESS_PLUGIN_FILE ) ] );
+	}
+	
+	/**
 	 * The update moves an old copy to its new path, also when another file has a name that looks like that path.
 	 *
 	 * @covers \GDPRess\Admin\Migrate::move_local_copies

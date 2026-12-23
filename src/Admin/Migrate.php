@@ -259,10 +259,14 @@ class Migrate {
 			$files = [];
 			
 			foreach ( $type_requests as $request ) {
-				$new = Helper::is_google_fonts_request( $request['href'] ) ? Helper::get_local_path_google_font( $request['name'] ) : Helper::get_local_path( $request['href'], $type );
-				$old = $this->get_old_path( $new, $type );
+				$is_google_fonts = Helper::is_google_fonts_request( $request['href'] );
+				$new             = $is_google_fonts ? Helper::get_local_path_google_font( $request['name'] ) : Helper::get_local_path( $request['href'], $type );
 				
-				if ( $old ) {
+				// The old copy kept the external file's name, while the new path may have a forced extension (since v1.3.4).
+				$old = $this->get_old_path( $is_google_fonts ? $new : Helper::get_local_path( $request['href'], $type, false ), $type );
+				
+				// A copy with an executable extension in its name isn't kept; the cleanup removes it.
+				if ( $old && ! preg_match( '/\.(?:' . Helper::EXECUTABLE_EXTENSIONS . ')(?:\.|$)/i', basename( $old ) ) ) {
 					$files[ $old ][ $new ] = $request['href'];
 				}
 			}
