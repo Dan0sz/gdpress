@@ -368,6 +368,74 @@ class SecurityTest extends TestCase {
 	}
 	
 	/**
+	 * A failed transfer is retried also when its old copy has an allowlisted name, which the cleanup leaves alone.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::clean_up_cache_dir
+	 */
+	public function test_failed_transfer_with_an_allowlisted_name_is_retried() {
+		$app  = 'https://cdn.example.net/app.js';
+		$host = GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net';
+		
+		wp_mkdir_p( $host );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/app.js', 'app' );
+		file_put_contents( "$host/other.js", 'other' ); // So the cleanup doesn't remove the (otherwise empty) directory.
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => $app, 'name' => 'app.js' ] ] ] );
+		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
+		chmod( $host, 0555 );
+		
+		try {
+			if ( is_writable( $host ) ) {
+				$this->markTestSkipped( 'Running as a user that can write any directory.' );
+			}
+			
+			$migrate = new Migrate();
+			$migrate->maybe_migrate();
+			
+			$this->assertNotFalse( wp_next_scheduled( Migrate::CLEANUP_HOOK ), 'A failed transfer must be retried.' );
+		} finally {
+			chmod( $host, 0755 );
+		}
+		
+		$migrate->retry_clean_up();
+		
+		$this->assertSame( 'app', file_get_contents( Helper::get_local_path( $app, 'js' ) ) );
+	}
+	
+	/**
+	 * An old stylesheet that can't be read isn't copied as an empty one, and is retried.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::copy_stylesheet
+	 */
+	public function test_unreadable_old_stylesheet_isnt_copied_as_an_empty_one() {
+		$style = 'https://cdn.example.net/theme/style.css';
+		$old   = GDPRESS_CACHE_ABSPATH . '/css/theme/style.css';
+		
+		wp_mkdir_p( dirname( $old ) );
+		file_put_contents( $old, 'body{color:red}' );
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'css' => [ [ 'href' => $style, 'name' => 'style.css' ] ] ] );
+		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
+		chmod( $old, 0 );
+		
+		try {
+			if ( is_readable( $old ) ) {
+				$this->markTestSkipped( 'Running as a user that can read any file.' );
+			}
+			
+			$migrate = new Migrate();
+			$migrate->maybe_migrate();
+			
+			$this->assertFileDoesNotExist( Helper::get_local_path( $style, 'css' ) );
+			$this->assertNotFalse( wp_next_scheduled( Migrate::CLEANUP_HOOK ) );
+		} finally {
+			chmod( $old, 0644 );
+		}
+		
+		$migrate->retry_clean_up();
+		
+		$this->assertSame( 'body{color:red}', file_get_contents( Helper::get_local_path( $style, 'css' ) ) );
+	}
+	
+	/**
 	 * The update moves an old copy to its new path, also when another file has a name that looks like that path.
 	 *
 	 * @covers \GDPRess\Admin\Migrate::move_local_copies

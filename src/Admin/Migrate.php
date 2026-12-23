@@ -135,6 +135,9 @@ class Migrate {
 		$removed  = 0;
 		$complete = ! is_dir( $root ) || $this->clean_up_dir( $root, $removed, [ "$root/.htaccess", "$root/index.php" ] );
 		
+		// A failed transfer is retried, also when its old copy has an allowlisted name the cleanup leaves alone anyway.
+		$complete = $complete && ! $this->failed;
+		
 		Helper::protect_cache_dir();
 		
 		if ( ! $complete && ! wp_next_scheduled( self::CLEANUP_HOOK ) ) {
@@ -393,7 +396,11 @@ class Migrate {
 	 * @return bool|null True if copied, false if copying failed, null if it's skipped on purpose (it's downloaded again).
 	 */
 	private function copy_stylesheet( $old, $new, $is_google_fonts ) {
-		$contents = (string) file_get_contents( $old );
+		$contents = @file_get_contents( $old );
+		
+		if ( $contents === false ) {
+			return false;
+		}
 		$css_url  = content_url( GDPRESS_CACHE_DIR . '/css/' );
 		
 		// Ignore the host, because the stylesheet isn't updated when the site moves to another domain.
@@ -441,7 +448,14 @@ class Migrate {
 		
 		wp_mkdir_p( dirname( $new ) );
 		
-		return false !== @file_put_contents( $new, preg_replace( $pattern, "$css_url$host/", $contents ) );
+		if ( false !== @file_put_contents( $new, preg_replace( $pattern, "$css_url$host/", $contents ) ) ) {
+			return true;
+		}
+		
+		// Don't leave a partial file, which the retry would take for a finished copy. $new didn't exist before.
+		@unlink( $new );
+		
+		return false;
 	}
 	
 	/**
@@ -464,7 +478,14 @@ class Migrate {
 	private function copy_file( $old, $new ) {
 		wp_mkdir_p( dirname( $new ) );
 		
-		return @copy( $old, $new );
+		if ( @copy( $old, $new ) ) {
+			return true;
+		}
+		
+		// Don't leave a partial file, which the retry would take for a finished copy. $new didn't exist before.
+		@unlink( $new );
+		
+		return false;
 	}
 	
 	/**
