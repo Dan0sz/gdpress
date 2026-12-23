@@ -174,9 +174,13 @@ class Helper {
 			}
 		}
 
-		$stem = preg_replace( $executable, '-', $stem );
+		$stem   = preg_replace( $executable, '-', $stem );
+		$suffix = '~' . substr( md5( $segment ), 0, 8 ) . '.' . $type;
 
-		return $dir . ( $stem === '' ? 'unnamed' : $stem ) . '~' . substr( md5( $segment ), 0, 8 ) . '.' . $type;
+		// Most filesystems allow 255 bytes per name. The hash still tells shortened names apart.
+		$stem = substr( $stem === '' ? 'unnamed' : $stem, 0, 255 - strlen( $suffix ) );
+
+		return $dir . $stem . $suffix;
 	}
 
 	/**

@@ -70,6 +70,14 @@ class SecurityTest extends TestCase {
 			$this->assertTrue( Helper::is_allowed_extension( basename( $path ) ), $url );
 		}
 		
+		// A renamed copy's name fits in 255 bytes; names that are shortened differently stay apart.
+		$long  = Helper::get_local_path( 'https://cdn.example.net/a/' . str_repeat( 'a', 244 ) . '.mjs', 'js' );
+		$other = Helper::get_local_path( 'https://cdn.example.net/a/' . str_repeat( 'a', 244 ) . '.cjs', 'js' );
+		
+		$this->assertSame( 255, strlen( basename( $long ) ) );
+		$this->assertStringEndsWith( '.js', $long );
+		$this->assertNotSame( $long, $other );
+		
 		// Different files keep different copies.
 		$hash  = substr( md5( 'app' ), 0, 8 );
 		$pairs = [ [ 'app', 'app.js' ], [ 'app.min', 'app.min.js' ], [ 'app.mjs', 'app.js' ], [ 'app.mjs', 'app.mjs.js' ], [ 'evil.php', 'evil-php.js' ], [ 'app', "app-$hash.js" ], [ 'app', "app~$hash.js" ] ];
@@ -87,7 +95,7 @@ class SecurityTest extends TestCase {
 	 */
 	public function test_related_names_keep_their_own_contents() {
 		$hash  = substr( md5( 'app' ), 0, 8 );
-		$names = [ 'app', 'app.js', 'app.mjs', 'app.mjs.js', 'app.min', 'app.min.js', "app-$hash.js" ];
+		$names = [ 'app', 'app.js', 'app.mjs', 'app.mjs.js', 'app.min', 'app.min.js', "app-$hash.js", str_repeat( 'a', 244 ) . '.mjs' ];
 		$fake  = function ( $pre, $args, $url ) {
 			file_put_contents( $args['filename'], 'contents of ' . basename( wp_parse_url( $url, PHP_URL_PATH ) ) );
 			
