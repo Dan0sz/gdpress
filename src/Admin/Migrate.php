@@ -266,18 +266,31 @@ class Migrate {
 		
 		foreach ( $requests as $type => $type_requests ) {
 			$files = [];
+			$owned = $this->get_paths_by_request( $type, $type_requests );
 			
 			foreach ( $type_requests as $request ) {
 				$is_google_fonts = Helper::is_google_fonts_request( $request['href'] );
 				$new             = $is_google_fonts ? Helper::get_local_path_google_font( $request['name'] ) : Helper::get_local_path( $request['href'], $type );
+				$id              = Helper::get_request_id( $request['href'] );
 				
 				// The old copy kept the external file's name, while the new path may have a forced extension (since v1.3.4).
 				$old = $this->get_old_path( $is_google_fonts ? $new : Helper::get_local_path( $request['href'], $type, false ), $type );
 				
 				// A copy with an executable extension in its name isn't kept; the cleanup removes it.
-				if ( $old && ! preg_match( '/\.(?:' . Helper::EXECUTABLE_EXTENSIONS . ')(?:\.|$)/i', basename( $old ) ) ) {
-					$files[ $old ][ $new ] = $request['href'];
+				if ( ! $old || preg_match( '/\.(?:' . Helper::EXECUTABLE_EXTENSIONS . ')(?:\.|$)/i', basename( $old ) ) ) {
+					continue;
 				}
+				
+				/**
+				 * The path without the host can be the path of another request's copy, e.g. for a proxy URL like
+				 * https://proxy.example/cdn.example/lib.js next to https://cdn.example/lib.js. Then it isn't an old copy,
+				 * and copying it would serve the other resource's contents under this URL.
+				 */
+				if ( array_diff( $owned[ $old ] ?? [], [ $id ] ) || array_diff( $owned[ $new ] ?? [], [ $id ] ) ) {
+					continue;
+				}
+				
+				$files[ $old ][ $new ] = $request['href'];
 			}
 			
 			foreach ( $files as $old => $new_files ) {
@@ -300,6 +313,34 @@ class Migrate {
 				}
 			}
 		}
+	}
+	
+	/**
+	 * Get the paths of the copies of $requests, with and without a forced extension, and the requests they belong to.
+	 *
+	 * @param string $type
+	 * @param array  $requests
+	 *
+	 * @return array[] Request IDs, keyed by path.
+	 */
+	private function get_paths_by_request( $type, $requests ) {
+		$paths = [];
+		
+		foreach ( $requests as $request ) {
+			$id = Helper::get_request_id( $request['href'] );
+			
+			if ( Helper::is_google_fonts_request( $request['href'] ) ) {
+				$candidates = [ Helper::get_local_path_google_font( $request['name'] ) ];
+			} else {
+				$candidates = [ Helper::get_local_path( $request['href'], $type ), Helper::get_local_path( $request['href'], $type, false ) ];
+			}
+			
+			foreach ( array_filter( array_unique( $candidates ) ) as $path ) {
+				$paths[ $path ][] = $id;
+			}
+		}
+		
+		return $paths;
 	}
 	
 	/**

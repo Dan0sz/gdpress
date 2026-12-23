@@ -251,6 +251,32 @@ class SecurityTest extends TestCase {
 	}
 	
 	/**
+	 * A path without the host that belongs to another request's copy isn't treated as an old copy, so a proxy URL never
+	 * gets another resource's contents. A genuine old copy is still kept.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::copy_local_files
+	 */
+	public function test_another_requests_copy_isnt_taken_for_an_old_copy() {
+		$proxy  = 'https://proxy.example.net/cdn.example.net/lib.js';
+		$cdn    = 'https://cdn.example.net/lib.js';
+		$legacy = 'https://cdn.example.org/app.js';
+		
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/lib.js', 'cdn' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/app.js', 'legacy' );
+		update_option(
+			Settings::GDPRESS_MANAGE_SETTING_REQUESTS,
+			[ 'js' => [ [ 'href' => $proxy, 'name' => 'lib.js' ], [ 'href' => $cdn, 'name' => 'lib.js' ], [ 'href' => $legacy, 'name' => 'app.js' ] ] ]
+		);
+		
+		( new Migrate() )->retry_clean_up();
+		
+		$this->assertFileDoesNotExist( Helper::get_local_path( $proxy, 'js' ), 'The proxy URL must not get the other resource\'s contents.' );
+		$this->assertSame( 'cdn', file_get_contents( Helper::get_local_path( $cdn, 'js' ) ) );
+		$this->assertSame( 'legacy', file_get_contents( Helper::get_local_path( $legacy, 'js' ) ) );
+	}
+	
+	/**
 	 * The update moves an old copy to its new path, also when another file has a name that looks like that path.
 	 *
 	 * @covers \GDPRess\Admin\Migrate::move_local_copies
