@@ -228,6 +228,29 @@ class SecurityTest extends TestCase {
 	}
 	
 	/**
+	 * When the retry finds both a copy from before 1.3.2 and a newer copy stored by host, the newer one is kept.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::retry_clean_up
+	 */
+	public function test_retry_prefers_copies_stored_by_host() {
+		$sdk = 'https://cdn.example.net/sdk/js';
+		
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js/sdk' );
+		wp_mkdir_p( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/sdk' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/sdk/js', 'from before 1.3.2' );
+		file_put_contents( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/sdk/js', 'stored by host' );
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => $sdk, 'name' => 'js' ] ] ] );
+		
+		$flushed = did_action( 'gdpress_flush_page_caches' );
+		( new Migrate() )->retry_clean_up();
+		
+		$this->assertSame( 'stored by host', file_get_contents( Helper::get_local_path( $sdk, 'js' ) ) );
+		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/sdk/js' );
+		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/cdn.example.net/sdk/js' );
+		$this->assertSame( 1, did_action( 'gdpress_flush_page_caches' ) - $flushed );
+	}
+	
+	/**
 	 * The update moves an old copy to its new path, also when another file has a name that looks like that path.
 	 *
 	 * @covers \GDPRess\Admin\Migrate::move_local_copies

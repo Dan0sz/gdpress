@@ -135,10 +135,13 @@ class Migrate {
 	}
 	
 	/**
-	 * Retry a cleanup that couldn't finish. Copies are copied and moved to their new path first, because a directory
-	 * that couldn't be read during the update was skipped by copy_local_files() (for installs from before 1.3.2) and
-	 * move_local_copies() too, and the cleanup would otherwise remove those copies instead. Both only act on copies
+	 * Retry a cleanup that couldn't finish. Copies are moved and copied to their new path first, because a directory
+	 * that couldn't be read during the update was skipped by move_local_copies() and copy_local_files() (for installs
+	 * from before 1.3.2) too, and the cleanup would otherwise remove those copies instead. Both only act on copies
 	 * whose new path doesn't exist yet, so running them again is safe.
+	 *
+	 * Copies stored by host are moved first, because they're newer than copies from before 1.3.2: those only fill in
+	 * where no copy stored by host exists.
 	 *
 	 * @since v1.3.4
 	 *
@@ -147,9 +150,11 @@ class Migrate {
 	 * @return void
 	 */
 	public function retry_clean_up() {
+		$moved = $this->move_local_copies();
+		
 		$this->copy_local_files();
 		
-		if ( $this->move_local_copies() + $this->clean_up_cache_dir() ) {
+		if ( $moved + $this->clean_up_cache_dir() ) {
 			CachingPlugins::flush();
 		}
 	}
