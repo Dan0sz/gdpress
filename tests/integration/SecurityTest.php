@@ -31,6 +31,9 @@ class SecurityTest extends TestCase {
 		$this->rrmdir( GDPRESS_CACHE_ABSPATH );
 		delete_option( OutputProcessor::get_scan_token_option( self::TOKEN ) );
 		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
+		delete_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS );
+		wp_clear_scheduled_hook( Migrate::CLEANUP_HOOK );
+		wp_clear_scheduled_hook( Migrate::DELETE_OLD_FILES_HOOK, [ (int) filectime( GDPRESS_PLUGIN_FILE ) ] );
 		unset( $_GET[ OutputProcessor::SCAN_TOKEN_ARG ] );
 
 		parent::tearDown();
@@ -185,8 +188,43 @@ class SecurityTest extends TestCase {
 		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/sdk/js' );
 		$this->assertFileDoesNotExist( Helper::get_local_path( $script, 'js' ) );
 		$this->assertFileDoesNotExist( GDPRESS_CACHE_ABSPATH . '/js/a/script.php' );
+
+	}
+	
+	/**
+	 * A copy from before 1.3.2 in a directory that couldn't be read during the update is copied to its new path by the
+	 * retry, before the cleanup removes the old copy.
+	 *
+	 * @covers \GDPRess\Admin\Migrate::retry_clean_up
+	 */
+	public function test_retry_keeps_copies_from_before_1_3_2_it_couldnt_reach_before() {
+		$sdk    = 'https://cdn.example.net/sdk/js';
+		$locked = GDPRESS_CACHE_ABSPATH . '/js/sdk';
 		
-		wp_clear_scheduled_hook( Migrate::DELETE_OLD_FILES_HOOK, [ (int) filectime( GDPRESS_PLUGIN_FILE ) ] );
+		wp_mkdir_p( $locked );
+		file_put_contents( "$locked/js", 'sdk' );
+		update_option( Settings::GDPRESS_MANAGE_SETTING_REQUESTS, [ 'js' => [ [ 'href' => $sdk, 'name' => 'js' ] ] ] );
+		delete_option( Settings::GDPRESS_OPTION_DB_VERSION );
+		chmod( $locked, 0 );
+		
+		try {
+			if ( is_readable( $locked ) ) {
+				$this->markTestSkipped( 'Running as a user that can read any directory.' );
+			}
+			
+			$migrate = new Migrate();
+			$migrate->maybe_migrate();
+			
+			$this->assertNotFalse( wp_next_scheduled( Migrate::CLEANUP_HOOK ) );
+		} finally {
+			chmod( $locked, 0755 );
+		}
+		
+		$migrate->retry_clean_up();
+		
+		$this->assertSame( 'sdk', file_get_contents( Helper::get_local_path( $sdk, 'js' ) ) );
+		$this->assertFileDoesNotExist( "$locked/js" );
+
 	}
 	
 	/**
