@@ -198,6 +198,8 @@ class DownloadTest extends TestCase {
 			$this->assertFileExists( GDPRESS_CACHE_ABSPATH . "/css/cdn.example.net/$font" );
 		}
 		
+		$this->assertEmpty( glob( GDPRESS_CACHE_ABSPATH . '/css/cdn.example.net/*/*.tmp' ) );
+		
 		// Query strings are sent, fragments aren't, and a font that's already stored isn't downloaded again.
 		$this->assertContains( 'https://cdn.example.net/query/a.woff2?v=1.2', $requested );
 		$this->assertContains( 'https://cdn.example.net/relative/b.woff2?v=3', $requested );

@@ -208,14 +208,14 @@ class Download {
 						continue;
 					}
 					
-					$copied = copy( $tmp, $font_file );
+					// Copy via a staging file, so $font_file is never partial.
+					$staging = $font_file . '.' . wp_generate_password( 8, false ) . '.tmp';
+					$copied  = copy( $tmp, $staging ) && rename( $staging, $font_file );
 					
 					@unlink( $tmp );
+					@unlink( $staging );
 					
 					if ( ! $copied ) {
-						// Remove a partial copy.
-						@unlink( $font_file );
-						
 						Notice::set_notice( sprintf( __( 'Ouch! GDPRess failed to copy font file <code>%s</code>.', 'gdpr-press' ), esc_html( $filename ) ), 'error', 'gdpress-settings-manage', 'gdpress-copy-error' );
 						
 						continue;
