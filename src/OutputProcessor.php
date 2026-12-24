@@ -12,7 +12,26 @@ namespace GDPRess;
 use GDPRess\Admin\Settings;
 
 class OutputProcessor {
+
+	/**
+	 * Prefix of the option that marks a one-time token of an admin-initiated scan as valid, and the query
+	 * arg that carries the token on the loopback request.
+	 *
+	 * @see OutputProcessor::get_scan_token_option()
+	 */
+	const SCAN_TOKEN_OPTION = 'gdpress_scan_token';
+	const SCAN_TOKEN_ARG    = 'gdpress_scan_token';
 	
+	/**
+	 * HTML elements whose contents the browser reads as text, not markup.
+	 */
+	const RAW_TEXT_ELEMENTS = [ 'script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes' ];
+
+	/**
+	 * @var bool|null Whether this request may download new files. Resolved once, lazily.
+	 */
+	private $downloads_allowed = null;
+
 	/**
 	 * @var array $page_builders Array of keys set by page builders when they're displaying their previews.
 	 */
@@ -130,13 +149,19 @@ class OutputProcessor {
 	 * @return array
 	 */
 	private function get_external_requests( $html ) {
-		preg_match_all( '/<link.*?stylesheet.*?[\/]?>/', $html, $stylesheets );
+		$stylesheets = [];
+		$scripts     = [];
 		
-		$stylesheets = $this->parse_stylesheets( $stylesheets[0] ?? [] );
+		foreach ( $this->get_tags( $html ) as [ $name, $tag ] ) {
+			if ( $name === 'link' && $this->is_stylesheet( $tag ) ) {
+				$stylesheets[] = $tag;
+			} elseif ( $name === 'script' ) {
+				$scripts[] = $tag;
+			}
+		}
 		
-		preg_match_all( '/<script.*?src.*?<\/script>/', $html, $scripts );
-		
-		$scripts = $this->parse_scripts( $scripts[0] ?? [] );
+		$stylesheets = $this->parse_stylesheets( $stylesheets );
+		$scripts     = $this->parse_scripts( $scripts );
 		
 		$external_reqs = [];
 		
@@ -149,6 +174,157 @@ class OutputProcessor {
 		}
 		
 		return $external_reqs;
+	}
+	
+	/**
+	 * Get the opening tags a browser parses as elements, in document order, as [ lowercase name, tag ].
+	 *
+	 * Comments and the contents of raw text elements (e.g. an inline script) are skipped, and quoted attribute values
+	 * are read as part of their tag, so text in there is never mistaken for markup. Inside <svg> and <math> only a
+	 * script or style that isn't self-closing is raw text, like in the browser. The tags are returned verbatim, so
+	 * attribute values found in them can still be replaced in the original HTML.
+	 *
+	 * @since v1.3.4
+	 *
+	 * @param string $html
+	 *
+	 * @return array[]
+	 */
+	private function get_tags( $html ) {
+		$tags    = [];
+		$offset  = 0;
+		$foreign = 0; // Depth of <svg> and <math>, whose children aren't HTML elements.
+		
+		while ( preg_match( '/<!--|<(\/?)([a-zA-Z][^\s\/>]*)((?:[^>"\']|"[^"]*"|\'[^\']*\')*)>/', $html, $match, PREG_OFFSET_CAPTURE, $offset ) ) {
+			$offset = $match[0][1] + strlen( $match[0][0] );
+			
+			if ( $match[0][0] === '<!--' ) {
+				$end = strpos( $html, '-->', $offset );
+				
+				if ( $end === false ) {
+					break;
+				}
+				
+				$offset = $end + 3;
+				
+				continue;
+			}
+			
+			$name          = strtolower( $match[2][0] );
+			$is_closing    = $match[1][0] === '/';
+			$is_self_close = str_ends_with( rtrim( $match[3][0] ), '/' );
+			
+			if ( $name === 'svg' || $name === 'math' ) {
+				if ( $is_closing ) {
+					$foreign = max( 0, $foreign - 1 );
+				} elseif ( ! $is_self_close ) {
+					$foreign ++;
+				}
+			}
+			
+			if ( $is_closing ) {
+				continue;
+			}
+			
+			$tags[] = [ $name, $match[0][0] ];
+			
+			// In HTML, a self-closing slash is ignored, so e.g. <title/> still starts raw text.
+			$is_raw_text = $foreign ? ! $is_self_close && in_array( $name, [ 'script', 'style' ], true ) : in_array( $name, self::RAW_TEXT_ELEMENTS, true );
+			
+			if ( ! $is_raw_text ) {
+				continue;
+			}
+			
+			// An unclosed raw text element runs to the end of the document, in the browser too.
+			if ( ! preg_match( '/<\/' . preg_quote( $name, '/' ) . '[\s\/>]/i', $html, $close, PREG_OFFSET_CAPTURE, $offset ) ) {
+				break;
+			}
+			
+			$offset = $close[0][1];
+		}
+		
+		return $tags;
+	}
+	
+	/**
+	 * Whether a <link> tag loads a stylesheet: rel="stylesheet", or a stylesheet that's loaded asynchronously with
+	 * rel="preload" as="style" (e.g. onload="this.rel='stylesheet'").
+	 *
+	 * @param string $tag
+	 *
+	 * @return bool
+	 */
+	private function is_stylesheet( $tag ) {
+		$rel = preg_split( '/\s+/', strtolower( (string) $this->get_attribute( $tag, 'rel' ) ) );
+		
+		if ( in_array( 'stylesheet', $rel, true ) ) {
+			return true;
+		}
+		
+		return in_array( 'preload', $rel, true ) && strtolower( (string) $this->get_attribute( $tag, 'as' ) ) === 'style';
+	}
+	
+	/**
+	 * Get the attributes of $tag as [ lowercase name, raw value ] pairs, in order. They're read as name="value" pairs,
+	 * so a value that merely contains e.g. src= isn't mistaken for an attribute. Like in the browser, an unquoted value
+	 * ends at whitespace or >, so e.g. a query string in it is kept, and so is a slash at its end: only after a quoted
+	 * value or whitespace is it a self-closing slash, which the attribute pattern skips.
+	 *
+	 * @param string $tag
+	 *
+	 * @return array[]
+	 */
+	private function get_attributes( $tag ) {
+		$attributes = preg_replace( '/^<[^\s\/>]+|>$/', '', $tag );
+		
+		preg_match_all( '/([^\s"\'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+)))?/', $attributes, $matches, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL );
+		
+		return array_map( fn( $match ) => [ strtolower( $match[1] ), $match[2] ?? $match[3] ?? $match[4] ?? '' ], $matches );
+	}
+	
+	/**
+	 * Get the raw value of attribute $name in $tag, or null if it isn't set. Like in the browser, the first one wins.
+	 *
+	 * @param string $tag
+	 * @param string $name
+	 *
+	 * @return string|null
+	 */
+	private function get_attribute( $tag, $name ) {
+		foreach ( $this->get_attributes( $tag ) as [ $attribute, $value ] ) {
+			if ( $attribute === $name ) {
+				return $value;
+			}
+		}
+		
+		return null;
+	}
+	
+	/**
+	 * Get the URL in attribute $name (src or href) of $tag. Falls back to an attribute ending in "-$name" (e.g. data-src
+	 * or data-rocket-src), as used by plugins that delay loading scripts, so their local copy is used too.
+	 *
+	 * @param string $tag
+	 * @param string $name
+	 *
+	 * @return string
+	 */
+	private function get_url_attribute( $tag, $name ) {
+		$attributes = $this->get_attributes( $tag );
+		
+		foreach ( $attributes as [ $attribute, $value ] ) {
+			if ( $attribute === $name ) {
+				return $value;
+			}
+		}
+		
+		foreach ( $attributes as [ $attribute, $value ] ) {
+			if ( str_ends_with( $attribute, "-$name" ) ) {
+				return $value;
+			}
+		}
+		
+		return '';
 	}
 	
 	/**
@@ -165,9 +341,7 @@ class OutputProcessor {
 		$i            = 0;
 		
 		foreach ( $stylesheets as $stylesheet ) {
-			preg_match( '/href=[\'"](?P<href>.*?)[\'"]/', $stylesheet, $href );
-			
-			$href = $href['href'] ?? '';
+			$href = $this->get_url_attribute( $stylesheet, 'href' );
 			
 			// If the resource is already locally loaded, it's an inline style block, or it's a non-external URI scheme, move along.
 			if ( ! $href || Helper::is_local_request( $href ) || preg_match( '/^(data:|blob:|javascript:|about:|#)/', $href ) ) {
@@ -285,9 +459,7 @@ class OutputProcessor {
 		$i           = 0;
 		
 		foreach ( $scripts as $script ) {
-			preg_match( '/src=[\'"](?P<src>.*?)[\'"]/', $script, $src );
-			
-			$src = $src['src'] ?? '';
+			$src = $this->get_url_attribute( $script, 'src' );
 			
 			// If the resource is already locally loaded, it's an inline style block, or it's a non-external URI scheme, move along.
 			if ( ! $src || Helper::is_local_request( $src ) || preg_match( '/^(data:|blob:|javascript:|about:|#)/', $src ) ) {
@@ -378,11 +550,17 @@ class OutputProcessor {
 				}
 				
 				/**
-				 * If it doesn't exist, download it.
+				 * If it doesn't exist, download it. Only an administrator, or the admin-initiated
+				 * scan carrying a one-time token, may trigger a download: an anonymous page view
+				 * (even with `?gdpress`) only rewrites to copies that already exist locally.
 				 */
 				if ( ! is_file( $local_dir ) ) {
+					if ( ! $this->downloads_allowed() ) {
+						continue;
+					}
+
 					$local_url = $download->download_file( $request['name'], $type, $request['href'] );
-					
+
 					// Download failed, so leave the external URL in place.
 					if ( ! $local_url ) {
 						continue;
@@ -410,8 +588,61 @@ class OutputProcessor {
 		if ( Helper::is_google_fonts_request( $url ) ) {
 			return '';
 		}
-		
+
 		return strstr( $url, '?' ) ?: '';
+	}
+
+	/**
+	 * Whether this request may download new local copies. True for a logged-in administrator, or for
+	 * the loopback request of an admin-initiated scan, which carries a one-time token. Resolved once.
+	 *
+	 * @return bool
+	 */
+	private function downloads_allowed() {
+		if ( $this->downloads_allowed === null ) {
+			$this->downloads_allowed = current_user_can( 'manage_options' ) || $this->has_valid_scan_token();
+		}
+
+		return $this->downloads_allowed;
+	}
+
+	/**
+	 * The option that marks $token as a valid scan token, with its expiry time as value. Each scan gets its own, so
+	 * scans started at the same time don't invalidate each other. Only a hash of the token is stored.
+	 *
+	 * An option is used instead of a transient, because options are always stored in the database, also with a
+	 * persistent object cache. That makes delete_option() an atomic check: only one request can delete the row.
+	 *
+	 * @param string $token
+	 *
+	 * @return string
+	 */
+	public static function get_scan_token_option( $token ) {
+		return self::SCAN_TOKEN_OPTION . '_' . hash( 'sha256', (string) $token );
+	}
+	
+	/**
+	 * Validate the one-time scan token set by Admin\Ajax::fetch(). The token is consumed by the first request that
+	 * checks it, also when requests arrive at the same time, so a leaked URL can't keep triggering downloads.
+	 *
+	 * @return bool
+	 */
+	private function has_valid_scan_token() {
+		$provided = isset( $_GET[ self::SCAN_TOKEN_ARG ] ) ? sanitize_text_field( wp_unslash( $_GET[ self::SCAN_TOKEN_ARG ] ) ) : '';
+		
+		if ( $provided === '' ) {
+			return false;
+		}
+		
+		$option  = self::get_scan_token_option( $provided );
+		$expires = (int) get_option( $option, 0 );
+		
+		// delete_option() only returns true for the request that actually deleted the row.
+		if ( ! $expires || ! delete_option( $option ) ) {
+			return false;
+		}
+		
+		return $expires >= time();
 	}
 	
 	/**

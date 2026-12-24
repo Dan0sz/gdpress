@@ -46,14 +46,17 @@ class Download {
 			return $file_url;
 		}
 		
-		$tmp = $this->download_to_tmp( dirname( $file_path ), $url );
+		// $url is read from the HTML, so decode character references (e.g. &amp;) to request what the browser requests.
+		// The local path is still derived from $url as it was, so existing copies are found.
+		$source = html_entity_decode( $url );
+		$tmp    = $this->download_to_tmp( dirname( $file_path ), $source );
 		
 		if ( ! $tmp ) {
 			return '';
 		}
 		
 		if ( $type === 'css' ) {
-			$this->parse_font_faces( $tmp, $url );
+			$this->parse_font_faces( $tmp, $source );
 		}
 		
 		if ( copy( $tmp, $file_path ) ) {
@@ -105,7 +108,7 @@ class Download {
 		
 		if ( is_wp_error( $tmp ) ) {
 			/** @var \WP_Error $tmp */
-			Notice::set_notice( sprintf( __( 'Ouch! GDPRess encountered an error while downloading <code>%s</code>', 'gdpr-press' ), basename( $url ) ) . ': ' . $tmp->get_error_message(), 'error', 'all', 'gdpress-download-failed' );
+			Notice::set_notice( sprintf( __( 'Ouch! GDPRess encountered an error while downloading <code>%s</code>', 'gdpr-press' ), esc_html( basename( $url ) ) ) . ': ' . esc_html( $tmp->get_error_message() ), 'error', 'all', 'gdpress-download-failed' );
 			
 			return '';
 		}
@@ -163,11 +166,17 @@ class Download {
 				
 				[ $cleaned_url ] = explode( '?', $url );
 				$filename = basename( $cleaned_url );
-				$dir      = str_replace( $filename, '', $cleaned_url );
-				$path     = Helper::get_local_path( $dir, 'css' );
+
+				// Only genuine web-font files may be written to disk, never a file with another extension.
+				if ( ! Helper::is_allowed_extension( $filename ) ) {
+					continue;
+				}
+
+				$dir  = str_replace( $filename, '', $cleaned_url );
+				$path = Helper::get_local_path( $dir, 'css', false );
 				
 				if ( ! $path ) {
-					Notice::set_notice( sprintf( __( 'Ouch! GDPRess encountered an error while determining the local path for <code>%s</code>.', 'gdpr-press' ), $url ), 'error', 'gdpress-settings-manage', 'gdpress-path-error' );
+					Notice::set_notice( sprintf( __( 'Ouch! GDPRess encountered an error while determining the local path for <code>%s</code>.', 'gdpr-press' ), esc_html( $url ) ), 'error', 'gdpress-settings-manage', 'gdpress-path-error' );
 					
 					continue;
 				}
@@ -200,7 +209,7 @@ class Download {
 				 * Copy font file.
 				 */
 				if ( ! copy( $tmp, trailingslashit( $path ) . $filename ) ) {
-					Notice::set_notice( sprintf( __( 'Ouch! GDPRess failed to copy font file <code>%s</code>.', 'gdpr-press' ), $filename ), 'error', 'gdpress-settings-manage', 'gdpress-copy-error' );
+					Notice::set_notice( sprintf( __( 'Ouch! GDPRess failed to copy font file <code>%s</code>.', 'gdpr-press' ), esc_html( $filename ) ), 'error', 'gdpress-settings-manage', 'gdpress-copy-error' );
 				}
 				
 				@unlink( $tmp );
@@ -304,7 +313,7 @@ class Download {
 	 * @return array|string|string[]
 	 */
 	private function replace_abs_urls( $contents, $url ) {
-		$local_url = Helper::get_local_url( $url, 'css', true );
+		$local_url = Helper::get_local_url( $url, 'css', true, false );
 		
 		if ( ! $local_url ) {
 			return $contents;

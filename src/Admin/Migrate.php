@@ -7,11 +7,20 @@
 
 namespace GDPRess\Admin;
 
+use GDPRess\Compatibility\CachingPlugins;
 use GDPRess\Helper;
 
 class Migrate {
 	
 	const DELETE_OLD_FILES_HOOK = 'gdpress_delete_old_files';
+	
+	const CLEANUP_HOOK = 'gdpress_cleanup_cache_dir';
+	
+	/**
+	 * @var string[] Old copies whose move or copy to their new path failed in this request. The cleanup keeps them, so
+	 *               a retry can transfer them later.
+	 */
+	private $failed = [];
 	
 	/**
 	 * Build class.
@@ -21,6 +30,7 @@ class Migrate {
 	public function __construct() {
 		add_action( 'init', [ $this, 'maybe_migrate' ], 1 );
 		add_action( self::DELETE_OLD_FILES_HOOK, [ $this, 'delete_old_files' ] );
+		add_action( self::CLEANUP_HOOK, [ $this, 'retry_clean_up' ] );
 	}
 	
 	/**
@@ -38,6 +48,8 @@ class Migrate {
 			return;
 		}
 		
+		$this->failed = [];
+		
 		if ( version_compare( $db_version, '1.3.2', '<' ) ) {
 			$this->merge_requests();
 			$this->copy_local_files();
@@ -45,8 +57,177 @@ class Migrate {
 			delete_option( 'gdpress_local_urls' ); // Not used anymore.
 			$this->schedule_delete_old_files();
 		}
-		
+
+		if ( version_compare( $db_version, '1.3.4', '<' ) ) {
+			// Cached pages could refer to a copy that was moved or removed.
+			if ( $this->move_local_copies() + $this->clean_up_cache_dir() ) {
+				CachingPlugins::flush();
+			}
+		}
+
 		update_option( Settings::GDPRESS_OPTION_DB_VERSION, GDPRESS_DB_VERSION );
+	}
+
+	/**
+	 * Local copies are now stored with the extension of their type (e.g. sdk/js became sdk/js.js). Move existing
+	 * copies to their new path, so they're still used: the cleanup would remove them, and the external URL would be
+	 * loaded again until an administrator visits the page that uses it.
+	 *
+	 * Copies with an executable extension in their name (e.g. script.php) aren't moved. The cleanup removes them,
+	 * and they're downloaded again on the next scan.
+	 *
+	 * @since v1.3.4
+	 *
+	 * @return int The number of moved copies.
+	 */
+	private function move_local_copies() {
+		$requests = maybe_unserialize( Helper::requests( true ) );
+		$moved    = 0;
+		
+		if ( ! is_array( $requests ) ) {
+			return $moved;
+		}
+		
+		foreach ( $requests as $type => $type_requests ) {
+			foreach ( (array) $type_requests as $request ) {
+				if ( empty( $request['href'] ) || Helper::is_google_fonts_request( $request['href'] ) ) {
+					continue;
+				}
+				
+				$old = Helper::get_local_path( $request['href'], $type, false );
+				$new = Helper::get_local_path( $request['href'], $type );
+				
+				if ( ! $old || ! $new || $old === $new || ! is_file( $old ) || is_link( $old ) || file_exists( $new ) ) {
+					continue;
+				}
+				
+				if ( preg_match( '/\.(?:' . Helper::EXECUTABLE_EXTENSIONS . ')(?:\.|$)/i', basename( $old ) ) ) {
+					continue;
+				}
+				
+				wp_mkdir_p( dirname( $new ) );
+				
+				if ( @rename( $old, $new ) ) {
+					$moved ++;
+				} else {
+					$this->failed[] = $old;
+				}
+			}
+		}
+		
+		return $moved;
+	}
+	
+	/**
+	 * Remove every file in the cache directory whose extension isn't allowlisted, and (re)write its protection
+	 * files. Earlier versions could keep an external file's own extension, so a copy under an unexpected extension
+	 * may be left over on existing installs.
+	 *
+	 * If part of the directory couldn't be cleaned up (e.g. it isn't readable), the rest still is, and it's retried
+	 * daily until it succeeds.
+	 *
+	 * @since v1.3.4
+	 *
+	 * @return int The number of removed files.
+	 */
+	public function clean_up_cache_dir() {
+		$root     = wp_normalize_path( GDPRESS_CACHE_ABSPATH );
+		$removed  = 0;
+		$complete = ! is_dir( $root ) || $this->clean_up_dir( $root, $removed, [ "$root/.htaccess", "$root/index.php" ] );
+		
+		// A failed transfer is retried, also when its old copy has an allowlisted name the cleanup leaves alone anyway.
+		$complete = $complete && ! $this->failed;
+		
+		Helper::protect_cache_dir();
+		
+		if ( ! $complete && ! wp_next_scheduled( self::CLEANUP_HOOK ) ) {
+			wp_schedule_single_event( time() + DAY_IN_SECONDS, self::CLEANUP_HOOK );
+		}
+		
+		return $removed;
+	}
+	
+	/**
+	 * Retry a cleanup that couldn't finish. Copies are moved and copied to their new path first, because a directory
+	 * that couldn't be read during the update was skipped by move_local_copies() and copy_local_files() (for installs
+	 * from before 1.3.2) too, and the cleanup would otherwise remove those copies instead. Both only act on copies
+	 * whose new path doesn't exist yet, so running them again is safe.
+	 *
+	 * Copies stored by host are moved first, because they're newer than copies from before 1.3.2: those only fill in
+	 * where no copy stored by host exists.
+	 *
+	 * @since v1.3.4
+	 *
+	 * @action gdpress_cleanup_cache_dir
+	 *
+	 * @return void
+	 */
+	public function retry_clean_up() {
+		$this->failed = [];
+		$moved        = $this->move_local_copies();
+		
+		$this->copy_local_files();
+		
+		if ( $moved + $this->clean_up_cache_dir() ) {
+			CachingPlugins::flush();
+		}
+	}
+	
+	/**
+	 * Remove the non-allowlisted files in $dir and its subdirectories, and the directories this leaves empty.
+	 * Symlinks are skipped, not followed. Old copies whose transfer failed in this request are kept for the retry.
+	 *
+	 * @param string   $dir
+	 * @param int      $removed Incremented for each removed file.
+	 * @param string[] $keep    Paths to leave in place.
+	 *
+	 * @return bool False if something couldn't be read or deleted, or was kept for the retry.
+	 */
+	private function clean_up_dir( $dir, &$removed, $keep = [] ) {
+		$entries = @scandir( $dir );
+		
+		if ( $entries === false ) {
+			return false;
+		}
+		
+		$complete = true;
+		
+		foreach ( array_diff( $entries, [ '.', '..' ] ) as $entry ) {
+			$path = "$dir/$entry";
+			
+			if ( is_link( $path ) || in_array( $path, $keep, true ) ) {
+				continue;
+			}
+			
+			if ( is_dir( $path ) ) {
+				$complete = $this->clean_up_dir( $path, $removed ) && $complete;
+				
+				if ( [ '.', '..' ] === array_values( (array) @scandir( $path ) ) ) {
+					@rmdir( $path );
+				}
+				
+				continue;
+			}
+			
+			if ( Helper::is_allowed_extension( $entry ) ) {
+				continue;
+			}
+			
+			// Its move or copy to the new path failed, so keep it for the retry.
+			if ( in_array( wp_normalize_path( $path ), array_map( 'wp_normalize_path', $this->failed ), true ) ) {
+				$complete = false;
+				
+				continue;
+			}
+			
+			if ( @unlink( $path ) ) {
+				$removed ++;
+			} else {
+				$complete = false;
+			}
+		}
+		
+		return $complete;
 	}
 	
 	/**
@@ -105,20 +286,39 @@ class Migrate {
 		}
 		
 		foreach ( $requests as $type => $type_requests ) {
-			$files = [];
+			$files   = [];
+			$skipped = [];
+			$owned   = $this->get_paths_by_request( $type, $type_requests );
 			
 			foreach ( $type_requests as $request ) {
-				$new = Helper::is_google_fonts_request( $request['href'] ) ? Helper::get_local_path_google_font( $request['name'] ) : Helper::get_local_path( $request['href'], $type );
-				$old = $this->get_old_path( $new, $type );
+				$is_google_fonts = Helper::is_google_fonts_request( $request['href'] );
+				$new             = $is_google_fonts ? Helper::get_local_path_google_font( $request['name'] ) : Helper::get_local_path( $request['href'], $type );
+				$id              = Helper::get_request_id( $request['href'] );
 				
-				if ( $old ) {
-					$files[ $old ][ $new ] = $request['href'];
+				// The old copy kept the external file's name, while the new path may have a forced extension (since v1.3.4).
+				$old = $this->get_old_path( $is_google_fonts ? $new : Helper::get_local_path( $request['href'], $type, false ), $type );
+				
+				// A copy with an executable extension in its name isn't kept; the cleanup removes it.
+				if ( ! $old || preg_match( '/\.(?:' . Helper::EXECUTABLE_EXTENSIONS . ')(?:\.|$)/i', basename( $old ) ) ) {
+					continue;
 				}
+				
+				/**
+				 * The path without the host can be the path of another request's copy, e.g. for a proxy URL like
+				 * https://proxy.example/cdn.example/lib.js next to https://cdn.example/lib.js. Then it isn't an old copy,
+				 * and copying it would serve the other resource's contents under this URL.
+				 */
+				if ( array_diff( $owned[ $old ] ?? [], [ $id ] ) || array_diff( $owned[ $new ] ?? [], [ $id ] ) ) {
+					$skipped[ $old ] = true;
+				}
+				
+				// Collected also when skipped, so it still counts for the check below.
+				$files[ $old ][ $new ] = $request['href'];
 			}
 			
 			foreach ( $files as $old => $new_files ) {
 				// If the copy was shared by multiple hosts, we don't know which one it belongs to.
-				if ( count( $new_files ) > 1 || ! is_file( $old ) ) {
+				if ( count( $new_files ) > 1 || isset( $skipped[ $old ] ) || ! is_file( $old ) ) {
 					continue;
 				}
 				
@@ -129,13 +329,41 @@ class Migrate {
 					continue;
 				}
 				
-				if ( 'css' === $type ) {
-					$this->copy_stylesheet( $old, $new, Helper::is_google_fonts_request( $url ) );
-				} else {
-					$this->copy_file( $old, $new );
+				$copied = 'css' === $type ? $this->copy_stylesheet( $old, $new, Helper::is_google_fonts_request( $url ) ) : $this->copy_file( $old, $new );
+				
+				if ( $copied === false ) {
+					$this->failed[] = $old;
 				}
 			}
 		}
+	}
+	
+	/**
+	 * Get the paths of the copies of $requests, with and without a forced extension, and the requests they belong to.
+	 *
+	 * @param string $type
+	 * @param array  $requests
+	 *
+	 * @return array[] Request IDs, keyed by path.
+	 */
+	private function get_paths_by_request( $type, $requests ) {
+		$paths = [];
+		
+		foreach ( $requests as $request ) {
+			$id = Helper::get_request_id( $request['href'] );
+			
+			if ( Helper::is_google_fonts_request( $request['href'] ) ) {
+				$candidates = [ Helper::get_local_path_google_font( $request['name'] ) ];
+			} else {
+				$candidates = [ Helper::get_local_path( $request['href'], $type ), Helper::get_local_path( $request['href'], $type, false ) ];
+			}
+			
+			foreach ( array_filter( array_unique( $candidates ) ) as $path ) {
+				$paths[ $path ][] = $id;
+			}
+		}
+		
+		return $paths;
 	}
 	
 	/**
@@ -165,10 +393,14 @@ class Migrate {
 	 * @param string $new
 	 * @param bool   $is_google_fonts
 	 *
-	 * @return void
+	 * @return bool|null True if copied, false if copying failed, null if it's skipped on purpose (it's downloaded again).
 	 */
 	private function copy_stylesheet( $old, $new, $is_google_fonts ) {
-		$contents = (string) file_get_contents( $old );
+		$contents = @file_get_contents( $old );
+		
+		if ( $contents === false ) {
+			return false;
+		}
 		$css_url  = content_url( GDPRESS_CACHE_DIR . '/css/' );
 		
 		// Ignore the host, because the stylesheet isn't updated when the site moves to another domain.
@@ -176,7 +408,7 @@ class Migrate {
 		
 		// The host of fonts with an absolute URL is unknown, unless it's a Google Fonts stylesheet.
 		if ( ! $is_google_fonts && preg_match( $pattern, $contents ) ) {
-			return;
+			return null;
 		}
 		
 		$css_dir = wp_normalize_path( (string) realpath( GDPRESS_CACHE_ABSPATH . '/css' ) ) . '/';
@@ -203,17 +435,27 @@ class Migrate {
 				$fonts[] = substr( $file, strlen( $css_dir ) );
 			} elseif ( $is_local ) {
 				// Incomplete, so let it be downloaded again.
-				return;
+				return null;
 			}
 		}
 		
 		foreach ( $fonts as $font ) {
-			$this->copy_file( $css_dir . $font, "$css_dir$host/$font" );
+			// Only fill in what's missing: a font that's there already (e.g. downloaded since) is newer.
+			if ( ! is_file( "$css_dir$host/$font" ) && ! $this->copy_file( $css_dir . $font, "$css_dir$host/$font" ) ) {
+				return false;
+			}
 		}
 		
 		wp_mkdir_p( dirname( $new ) );
 		
-		file_put_contents( $new, preg_replace( $pattern, "$css_url$host/", $contents ) );
+		if ( false !== @file_put_contents( $new, preg_replace( $pattern, "$css_url$host/", $contents ) ) ) {
+			return true;
+		}
+		
+		// Don't leave a partial file, which the retry would take for a finished copy. $new didn't exist before.
+		@unlink( $new );
+		
+		return false;
 	}
 	
 	/**
@@ -231,12 +473,19 @@ class Migrate {
 	 * @param string $old
 	 * @param string $new
 	 *
-	 * @return void
+	 * @return bool Whether it was copied.
 	 */
 	private function copy_file( $old, $new ) {
 		wp_mkdir_p( dirname( $new ) );
 		
-		copy( $old, $new );
+		if ( @copy( $old, $new ) ) {
+			return true;
+		}
+		
+		// Don't leave a partial file, which the retry would take for a finished copy. $new didn't exist before.
+		@unlink( $new );
+		
+		return false;
 	}
 	
 	/**

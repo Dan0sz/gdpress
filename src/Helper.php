@@ -11,53 +11,71 @@ use GDPRess\Admin\Settings;
 
 class Helper {
 	/**
+	 * Extensions a web server may execute, as a regex alternation. They're never allowed in the name of a
+	 * local copy, also not before its last extension, because some servers map handlers by any extension.
+	 */
+	const EXECUTABLE_EXTENSIONS = 'php\d*|phtml?|phar|pht|phps|cgi|pl|py|asp|aspx|jsp|sh|shtml';
+
+	/**
 	 * Generates a local URL from $url.
 	 *
 	 * @param string $url
 	 * @param string $type
 	 * @param bool   $bypass We can force returning the URL (even when the file doesn't exist) by setting this to true.
+	 * @param bool   $force  Force the extension to match $type. Disabled for the directory of a
+	 *                       stylesheet's @font-face sources, which must keep their own name.
 	 *
 	 * @return string
 	 */
-	public static function get_local_url( $url, $type, $bypass = false ) {
-		$local_path = self::get_local_path( $url, $type );
-		
+	public static function get_local_url( $url, $type, $bypass = false, $force = true ) {
+		$local_path = self::get_local_path( $url, $type, $force );
+
 		if ( ! $local_path ) {
 			return '';
 		}
-		
+
 		if ( ! file_exists( $local_path ) && ! $bypass ) {
 			return '';
 		}
-		
+
 		$rel_path = self::get_relative_path( $url );
-		
+
+		if ( $force ) {
+			$rel_path = self::force_extension( $rel_path, $type );
+		}
+
 		if ( ! $rel_path ) {
 			return '';
 		}
-		
+
 		return content_url( GDPRESS_CACHE_DIR . "/$type$rel_path" );
 	}
-	
+
 	/**
 	 * Generate a local path from $url.
 	 *
 	 * @param string $url
 	 * @param string $type
+	 * @param bool   $force Force the extension to match $type. Disabled for the directory of a
+	 *                      stylesheet's @font-face sources, which must keep their own name.
 	 *
 	 * @return string
 	 */
-	public static function get_local_path( $url, $type ) {
+	public static function get_local_path( $url, $type, $force = true ) {
 		if ( ! isset( $url ) ) {
 			return '';
 		}
-		
+
 		$rel_path = self::get_relative_path( $url );
-		
+
+		if ( $force ) {
+			$rel_path = self::force_extension( $rel_path, $type );
+		}
+
 		if ( ! $rel_path ) {
 			return '';
 		}
-		
+
 		$full_path = wp_normalize_path( GDPRESS_CACHE_ABSPATH . "/$type$rel_path" );
 		
 		/**
@@ -108,10 +126,141 @@ class Helper {
 		}
 		
 		$port = isset( $parts['port'] ) ? ':' . $parts['port'] : '';
-		
+
 		return self::sanitize_relative_path( '/' . strtolower( $parts['host'] ) . $port . $parts['path'] );
 	}
-	
+
+	/**
+	 * Force the extension of a local copy to match its type, so the saved file is always a stylesheet or script, and
+	 * never e.g. a .php file derived from an external URL.
+	 *
+	 * A name that already ends in the right extension, without an executable extension in it, is left as is, so the
+	 * copies of most files keep the path they always had. Any other name gets its executable extensions neutralized
+	 * (some servers map handlers by any extension in a filename), a short hash of the original name, and the right
+	 * extension: script.php becomes script-php~<hash>.js. The hash keeps different files apart, e.g. app and app.js.
+	 *
+	 * The ~ before the hash can't occur in a name that's left as is, because sanitize_relative_path() replaces it,
+	 * so a hashed name never equals the name of another file (e.g. app~<hash>.js vs. a file called app-<hash>.js).
+	 *
+	 * Callers that resolve a directory (the @font-face sources of a stylesheet) pass $force = false to
+	 * get_local_path() and get_local_url() instead, because the last segment is a directory there.
+	 *
+	 * @param string $rel_path Path relative to the cache directory, starting with a slash.
+	 * @param string $type     'css' or 'js'.
+	 *
+	 * @return string
+	 */
+	private static function force_extension( $rel_path, $type ) {
+		if ( ! $rel_path || ( $type !== 'css' && $type !== 'js' ) ) {
+			return $rel_path;
+		}
+
+		$slash   = strrpos( $rel_path, '/' );
+		$dir     = substr( $rel_path, 0, $slash + 1 );
+		$segment = substr( $rel_path, $slash + 1 );
+
+		if ( $segment === '' ) {
+			return $rel_path;
+		}
+
+		$executable = '/\.(?=(?:' . self::EXECUTABLE_EXTENSIONS . ')(?:\.|$))/i';
+		$stem       = $segment;
+
+		if ( str_ends_with( strtolower( $segment ), ".$type" ) ) {
+			$stem = substr( $segment, 0, - strlen( $type ) - 1 );
+
+			if ( $stem !== '' && ! preg_match( $executable, $stem ) ) {
+				return $rel_path;
+			}
+		}
+
+		$stem   = preg_replace( $executable, '-', $stem );
+		$suffix = '~' . substr( md5( $segment ), 0, 8 ) . '.' . $type;
+
+		// Most filesystems allow 255 bytes per name. The hash still tells shortened names apart.
+		$stem = substr( $stem === '' ? 'unnamed' : $stem, 0, 255 - strlen( $suffix ) );
+
+		return $dir . $stem . $suffix;
+	}
+
+	/**
+	 * The file extensions GDPRess is allowed to store locally: stylesheets, scripts and web fonts.
+	 * Everything else (e.g. an executable extension) is rejected.
+	 *
+	 * @return string[]
+	 */
+	public static function allowed_extensions() {
+		return apply_filters(
+			'gdpress_allowed_extensions',
+			[ 'css', 'js', 'woff2', 'woff', 'ttf', 'otf', 'eot' ]
+		);
+	}
+
+	/**
+	 * Whether GDPRess may store $filename locally: it must end in an allowlisted extension, and contain
+	 * no executable extension anywhere (e.g. font.php.woff2), whatever gdpress_allowed_extensions returns.
+	 *
+	 * @param string $filename
+	 *
+	 * @return bool
+	 */
+	public static function is_allowed_extension( $filename ) {
+		$filename = (string) $filename;
+		$ext      = strtolower( pathinfo( $filename, PATHINFO_EXTENSION ) );
+
+		if ( $ext === '' || ! in_array( $ext, self::allowed_extensions(), true ) ) {
+			return false;
+		}
+
+		return ! preg_match( '/\.(?:' . self::EXECUTABLE_EXTENSIONS . ')(?:\.|$)/i', $filename );
+	}
+
+	/**
+	 * Defence in depth: drop a .htaccess and index.php into the cache directory so that, on Apache,
+	 * no file there with an executable extension can be requested. This doesn't replace the extension
+	 * allowlist; it's a second line if a file ever lands there anyway.
+	 *
+	 * The rules only use directives most hosts allow in .htaccess (no Options, which causes a 500 error
+	 * for every file in the directory when AllowOverride doesn't permit it). Hosts that still can't use
+	 * them can return an empty string from the gdpress_cache_dir_htaccess filter, which also removes a
+	 * .htaccess GDPRess wrote earlier.
+	 *
+	 * @return void
+	 */
+	public static function protect_cache_dir() {
+		if ( ! is_dir( GDPRESS_CACHE_ABSPATH ) ) {
+			wp_mkdir_p( GDPRESS_CACHE_ABSPATH );
+		}
+
+		$htaccess = GDPRESS_CACHE_ABSPATH . '/.htaccess';
+		$rules    = (string) apply_filters(
+			'gdpress_cache_dir_htaccess',
+			"# GDPRess stores only static assets here. Deny requests for files with an executable extension.\n"
+			. "<FilesMatch \"(?i)\\.(" . self::EXECUTABLE_EXTENSIONS . ")(\\.|$)\">\n"
+			. "\t<IfModule mod_authz_core.c>\n\t\tRequire all denied\n\t</IfModule>\n"
+			. "\t<IfModule !mod_authz_core.c>\n\t\tOrder allow,deny\n\t\tDeny from all\n\t</IfModule>\n"
+			. "</FilesMatch>\n"
+		);
+		$current  = is_file( $htaccess ) ? (string) file_get_contents( $htaccess ) : '';
+
+		// Only touch a missing file or one GDPRess wrote itself, so a site owner's own rules stay.
+		if ( $current !== '' && ! str_starts_with( $current, '# GDPRess' ) ) {
+			$rules = $current;
+		}
+
+		if ( $rules === '' && $current !== '' ) {
+			wp_delete_file( $htaccess );
+		} elseif ( $rules !== $current ) {
+			file_put_contents( $htaccess, $rules );
+		}
+
+		$index = GDPRESS_CACHE_ABSPATH . '/index.php';
+
+		if ( ! is_file( $index ) ) {
+			file_put_contents( $index, "<?php\n// Silence is golden.\n" );
+		}
+	}
+
 	/**
 	 * Sanitizes and normalizes a relative path.
 	 *
@@ -308,12 +457,16 @@ class Helper {
 	 * @return bool
 	 */
 	public static function is_google_fonts_request( $url ) {
-		/**
-		 * Is OMGF active? If so, bail.
-		 */
-		return strpos( $url, 'fonts.googleapis.com/css' ) !== false
-		       || strpos( $url, 'fonts.googleapis.com/icon' ) !== false
-		       || strpos( $url, 'fonts.gstatic.com' ) !== false;
+		// Match the host, not a substring, so e.g. a URL that merely mentions fonts.gstatic.com in its query doesn't count.
+		$parts = wp_parse_url( html_entity_decode( trim( (string) $url ) ) );
+		$host  = strtolower( $parts['host'] ?? '' );
+		$path  = $parts['path'] ?? '';
+
+		if ( $host === 'fonts.gstatic.com' ) {
+			return true;
+		}
+
+		return $host === 'fonts.googleapis.com' && ( str_starts_with( $path, '/css' ) || str_starts_with( $path, '/icon' ) );
 	}
 	
 	/**

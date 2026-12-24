@@ -36,5 +36,7 @@ class Setup {
 		if ( ! is_dir( GDPRESS_CACHE_ABSPATH ) ) {
 			wp_mkdir_p( GDPRESS_CACHE_ABSPATH );
 		}
+
+		Helper::protect_cache_dir();
 	}
 }

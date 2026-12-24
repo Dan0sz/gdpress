@@ -7,6 +7,9 @@
 
 namespace GDPRess\Admin;
 
+use GDPRess\Helper;
+use GDPRess\OutputProcessor;
+
 class Ajax {
 	
 	/**
@@ -40,18 +43,38 @@ class Ajax {
 			wp_die( __( "Sorry, you're not allowed to do this.", 'gdpr-press' ) );
 		}
 		
-		$this->do_flush();
-		
+		try {
+			$this->do_flush();
+		} catch ( \Exception $e ) {
+			// Scan anyway: what couldn't be deleted is reported, and the rest of the cache is empty.
+			Notice::set_notice( __( 'GDPRess Bot could not empty the cache directory: ', 'gdpr-press' ) . $e->getMessage(), 'error', 'all', 'gdpress-cache-flush-error' );
+		}
+
 		/**
 		 * Trigger a request to the frontend, so the 'template_redirect' action is initiated.
 		 *
-		 * We're adding the gdpress parameter to ensure proper execution.
+		 * The loopback request is anonymous, so we pass a one-time token that authorizes it to
+		 * download new copies. Without it, a frontend request only rewrites to existing files.
 		 *
 		 * @see OutputProcessor::init()
+		 * @see OutputProcessor::has_valid_scan_token()
 		 */
-		$site_url = get_home_url() . '?gdpress';
+		$token = wp_generate_password( 32, false );
+
+		add_option( OutputProcessor::get_scan_token_option( $token ), time() + 5 * MINUTE_IN_SECONDS, '', false );
+
+		$site_url = add_query_arg(
+			[
+				'gdpress'                     => '',
+				OutputProcessor::SCAN_TOKEN_ARG => $token,
+			],
+			get_home_url()
+		);
 		$response = wp_remote_get( $site_url, [ 'timeout' => 60 ] );
-		
+
+		// The token is single-use; also drop it if the loopback didn't need it (e.g. nothing new to download).
+		delete_option( OutputProcessor::get_scan_token_option( $token ) );
+
 		if ( is_wp_error( $response ) ) {
 			/**
 			 * Dies eventually, so no need to return.
@@ -65,13 +88,19 @@ class Ajax {
 	}
 	
 	/**
+	 * Empty the cache directory and remove the stored requests and exclusions. Entries that can't be deleted (e.g.
+	 * an unreadable directory) don't stop the rest; they're reported afterwards.
+	 *
 	 * @return void
+	 *
+	 * @throws \Exception If some entries couldn't be deleted. The message lists them.
 	 */
 	private function do_flush() {
+		$failed  = [];
 		$entries = array_filter( (array) glob( GDPRESS_CACHE_ABSPATH . '/*' ) );
 		
 		foreach ( $entries as $entry ) {
-			$this->delete( $entry );
+			$this->delete( $entry, $failed );
 		}
 		
 		$db_cleanup = [
@@ -82,24 +111,51 @@ class Ajax {
 		foreach ( $db_cleanup as $option ) {
 			delete_option( $option );
 		}
+		
+		// Keep the directory's protection in place after it's been emptied.
+		Helper::protect_cache_dir();
+		
+		if ( $failed ) {
+			$failed = array_map( fn( $path ) => esc_html( substr( $path, strlen( GDPRESS_CACHE_ABSPATH ) ) ), $failed );
+			
+			throw new \Exception( '<code>' . implode( '</code>, <code>', $failed ) . '</code>' );
+		}
 	}
 	
 	/**
-	 * @param $entry
+	 * Delete $entry, and everything in it if it's a directory. A symlink is removed, not followed.
+	 *
+	 * @param string   $entry
+	 * @param string[] $failed Paths that couldn't be deleted are added to this.
+	 *
+	 * @return void
 	 */
-	private function delete( $entry ) {
-		if ( is_dir( $entry ) ) {
-			$file = new \FilesystemIterator( $entry );
-			
-			// If dir is empty, valid() returns false.
-			while ( $file->valid() ) {
-				$this->delete( $file->getPathName() );
-				$file->next();
+	private function delete( $entry, &$failed ) {
+		if ( is_link( $entry ) || ! is_dir( $entry ) ) {
+			if ( ! @unlink( $entry ) ) {
+				$failed[] = $entry;
 			}
 			
-			rmdir( $entry );
-		} else {
-			unlink( $entry );
+			return;
+		}
+		
+		$children = @scandir( $entry );
+		
+		if ( $children === false ) {
+			$failed[] = $entry;
+			
+			return;
+		}
+		
+		$count = count( $failed );
+		
+		foreach ( array_diff( $children, [ '.', '..' ] ) as $child ) {
+			$this->delete( "$entry/$child", $failed );
+		}
+		
+		// Not empty if a child couldn't be deleted, and that's reported already.
+		if ( count( $failed ) === $count && ! @rmdir( $entry ) ) {
+			$failed[] = $entry;
 		}
 	}
 	
