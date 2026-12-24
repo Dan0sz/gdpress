@@ -120,6 +120,34 @@ class SecurityTest extends TestCase {
 	}
 
 	/**
+	 * A URL read from the HTML is downloaded the way the browser requests it, with its character references decoded.
+	 *
+	 * @covers \GDPRess\Download::download_file
+	 */
+	public function test_download_decodes_character_references() {
+		$url      = 'https://cdn.example.net/load.js?a=1&amp;b=2&#038;c=3';
+		$requests = [];
+		$fake     = static function ( $pre, $args, $request ) use ( &$requests ) {
+			$requests[] = $request;
+
+			file_put_contents( $args['filename'], 'loader' );
+
+			return [ 'headers' => [], 'body' => '', 'response' => [ 'code' => 200, 'message' => 'OK' ], 'cookies' => [], 'filename' => $args['filename'] ];
+		};
+
+		add_filter( 'pre_http_request', $fake, 10, 3 );
+		try {
+			$local_url = ( new Download() )->download_file( 'load.js', 'js', $url );
+		} finally {
+			remove_filter( 'pre_http_request', $fake );
+		}
+
+		$this->assertSame( [ 'https://cdn.example.net/load.js?a=1&b=2&c=3' ], $requests );
+		$this->assertSame( Helper::get_local_url( $url, 'js', true ), $local_url );
+		$this->assertStringEqualsFile( Helper::get_local_path( $url, 'js' ), 'loader' );
+	}
+
+	/**
 	 * @covers \GDPRess\Download::download_file
 	 */
 	public function test_stylesheet_keeps_its_font_directory_and_skips_unsupported_sources() {

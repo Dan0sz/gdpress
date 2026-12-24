@@ -267,14 +267,15 @@ class OutputProcessor {
 	/**
 	 * Get the attributes of $tag as [ lowercase name, raw value ] pairs, in order. They're read as name="value" pairs,
 	 * so a value that merely contains e.g. src= isn't mistaken for an attribute. Like in the browser, an unquoted value
-	 * ends at whitespace or >, so e.g. a query string in it is kept.
+	 * ends at whitespace or >, so e.g. a query string in it is kept, and so is a slash at its end: only after a quoted
+	 * value or whitespace is it a self-closing slash, which the attribute pattern skips.
 	 *
 	 * @param string $tag
 	 *
 	 * @return array[]
 	 */
 	private function get_attributes( $tag ) {
-		$attributes = preg_replace( '/^<[^\s\/>]+|\/?>$/', '', $tag );
+		$attributes = preg_replace( '/^<[^\s\/>]+|>$/', '', $tag );
 		
 		preg_match_all( '/([^\s"\'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+)))?/', $attributes, $matches, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL );
 		

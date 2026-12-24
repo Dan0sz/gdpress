@@ -46,14 +46,17 @@ class Download {
 			return $file_url;
 		}
 		
-		$tmp = $this->download_to_tmp( dirname( $file_path ), $url );
+		// $url is read from the HTML, so decode character references (e.g. &amp;) to request what the browser requests.
+		// The local path is still derived from $url as it was, so existing copies are found.
+		$source = html_entity_decode( $url );
+		$tmp    = $this->download_to_tmp( dirname( $file_path ), $source );
 		
 		if ( ! $tmp ) {
 			return '';
 		}
 		
 		if ( $type === 'css' ) {
-			$this->parse_font_faces( $tmp, $url );
+			$this->parse_font_faces( $tmp, $source );
 		}
 		
 		if ( copy( $tmp, $file_path ) ) {

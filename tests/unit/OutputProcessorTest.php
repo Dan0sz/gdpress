@@ -49,6 +49,9 @@ class OutputProcessorTest extends TestCase {
 			'query retains original encoding'         => [ '<script src="/app.js?v=1&amp;lang=en">', '/app.js?v=1&amp;lang=en' ],
 			'unquoted source keeps its query'         => [ '<script src=https://cdn.example.net/load?f=app.js&v=2 async>', 'https://cdn.example.net/load?f=app.js&v=2' ],
 			'unquoted source ends at the tag'         => [ '<script src=/app.js?v=1>', '/app.js?v=1' ],
+			'unquoted source keeps a final slash'     => [ '<script src=/load.js?path=one/>', '/load.js?path=one/' ],
+			'self-closing slash after quoted source'  => [ '<script src="/app.js"/>', '/app.js' ],
+			'self-closing slash after whitespace'     => [ '<script src=/app.js />', '/app.js' ],
 		];
 	}
 
