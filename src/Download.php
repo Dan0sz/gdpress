@@ -213,6 +213,9 @@ class Download {
 					@unlink( $tmp );
 					
 					if ( ! $copied ) {
+						// Remove a partial copy.
+						@unlink( $font_file );
+						
 						Notice::set_notice( sprintf( __( 'Ouch! GDPRess failed to copy font file <code>%s</code>.', 'gdpr-press' ), esc_html( $filename ) ), 'error', 'gdpress-settings-manage', 'gdpress-copy-error' );
 						
 						continue;
