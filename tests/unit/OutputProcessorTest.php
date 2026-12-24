@@ -47,6 +47,8 @@ class OutputProcessorTest extends TestCase {
 			'plugin delay attribute'                  => [ '<script data-rocket-src=/app.js>', '/app.js' ],
 			'source set is not a source'              => [ '<script data-srcset=/app.js>', '' ],
 			'query retains original encoding'         => [ '<script src="/app.js?v=1&amp;lang=en">', '/app.js?v=1&amp;lang=en' ],
+			'unquoted source keeps its query'         => [ '<script src=https://cdn.example.net/load?f=app.js&v=2 async>', 'https://cdn.example.net/load?f=app.js&v=2' ],
+			'unquoted source ends at the tag'         => [ '<script src=/app.js?v=1>', '/app.js?v=1' ],
 		];
 	}
 

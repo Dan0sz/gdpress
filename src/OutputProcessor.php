@@ -266,7 +266,8 @@ class OutputProcessor {
 	
 	/**
 	 * Get the attributes of $tag as [ lowercase name, raw value ] pairs, in order. They're read as name="value" pairs,
-	 * so a value that merely contains e.g. src= isn't mistaken for an attribute.
+	 * so a value that merely contains e.g. src= isn't mistaken for an attribute. Like in the browser, an unquoted value
+	 * ends at whitespace or >, so e.g. a query string in it is kept.
 	 *
 	 * @param string $tag
 	 *
@@ -275,7 +276,7 @@ class OutputProcessor {
 	private function get_attributes( $tag ) {
 		$attributes = preg_replace( '/^<[^\s\/>]+|\/?>$/', '', $tag );
 		
-		preg_match_all( '/([^\s"\'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s"\'=<>`]+)))?/', $attributes, $matches, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL );
+		preg_match_all( '/([^\s"\'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+)))?/', $attributes, $matches, PREG_SET_ORDER | PREG_UNMATCHED_AS_NULL );
 		
 		return array_map( fn( $match ) => [ strtolower( $match[1] ), $match[2] ?? $match[3] ?? $match[4] ?? '' ], $matches );
 	}
