@@ -3,7 +3,7 @@ Contributors: DaanvandenBergh
 Tags: gdpr, dsgvo, avg, external, 3rd party, requests, minimize
 Requires at least: 5.9
 Tested up to: 7.2
-Stable tag: 1.3.3
+Stable tag: 1.3.4
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
@@ -63,6 +63,12 @@ No, because much more is needed than *just* downloading analytics.js/gtag.js to 
 5. When the selected files are downloaded, the URLs of the local copies are listed.
 
 == Changelog ==
+
+= 1.3.4 =
+* Fixed: Hardened local copies, so a resource can't be stored under an unexpected file extension, and only administrators (or the scan) can trigger downloads.
+* Fixed: Fonts with a query string or fragment in their URL (e.g. Font Awesome) weren't loaded locally.
+* Improved: New resources on pages other than the homepage are downloaded when an administrator views the page.
+* Improved: On update, existing local copies are moved to their new location, and files GDPRess doesn't use are removed from its cache directory.
 
 = 1.3.3 =
 * Improved: Bunny Fonts are now automatically excluded, with a suggestion to use OMGF instead. If OMGF is active, they're ignored, like Google Fonts.
